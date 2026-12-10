@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <defs>
+    <linearGradient id="rehabcare-grad" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7" />
+      <stop offset="100%" stop-color="#0D9488" />
+    </linearGradient>
+  </defs>
+  <rect width="40" height="40" rx="11" fill="url(#rehabcare-grad)" />
+  <path
+    d="M20 10.5V29.5M10.5 20H29.5"
+    stroke="#FFFFFF"
+    stroke-width="3.2"
+    stroke-linecap="round"
+  />
+  <circle cx="20" cy="20" r="12" stroke="#CCFBF1" stroke-opacity="0.45" stroke-width="1.5" />
+</svg>
