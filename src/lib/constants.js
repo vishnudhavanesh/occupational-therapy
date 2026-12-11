@@ -13,11 +13,14 @@ export const ROUTES = {
   REGISTER_THERAPIST: '/register/therapist',
   PATIENT_DASHBOARD: '/patient',
   PATIENT_PROGRAM: '/patient/program',
+  PATIENT_EXERCISE_DETAIL: '/patient/exercises/:exerciseId',
   PATIENT_SESSIONS: '/patient/sessions',
   PATIENT_PROGRESS: '/patient/progress',
   THERAPIST_DASHBOARD: '/therapist',
   THERAPIST_PATIENTS: '/therapist/patients',
+  THERAPIST_PATIENT_DETAIL: '/therapist/patients/:patientId',
   THERAPIST_PLANS: '/therapist/plans',
+  THERAPIST_EXERCISE_DETAIL: '/therapist/exercises/:exerciseId',
   THERAPIST_SCHEDULE: '/therapist/schedule',
   ADMIN_DASHBOARD: '/admin',
   ADMIN_VERIFICATIONS: '/admin/verifications',
@@ -57,3 +60,31 @@ export const THERAPIST_SPECIALTIES = [
   'Cognitive Rehabilitation',
   'Ergonomics & Assistive Technology',
 ]
+
+export const EXERCISE_CATEGORIES = [
+  'Hand and Finger Exercises',
+  'Wrist Exercises',
+  'Elbow Exercises',
+  'Shoulder and Arm Exercises',
+  'Fine Motor Skills',
+  'Activities of Daily Living (ADL)',
+  'General Rehabilitation Exercises',
+]
+
+export const EXERCISE_DIFFICULTIES = ['beginner', 'moderate', 'advanced']
+
+export const ASSIGNMENT_STATUSES = [
+  'Assigned',
+  'In Progress',
+  'Completed',
+  'Missed',
+  'Cancelled',
+]
+
+export const SESSION_COMPLETION_STATUSES = [
+  'In Progress',
+  'Completed',
+  'Stopped Early',
+]
+
+export const PATIENT_THERAPIST_STATUSES = ['active', 'paused', 'completed']

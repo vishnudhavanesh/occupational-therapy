@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
+  Activity,
   AlertCircle,
-  Bell,
+  ArrowRight,
   Building2,
   CalendarClock,
-  Check,
   CheckCircle2,
+  ClipboardList,
   Database,
-  Loader2,
+  Dumbbell,
+  Link2,
   Lock,
   Mail,
   Phone,
@@ -16,6 +19,7 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react'
+import { NotificationsCard } from '../../components/rehab/NotificationsCard'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -23,7 +27,8 @@ import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { StatCard } from '../../components/ui/StatCard'
 import { useAuth } from '../../context/AuthContext'
-import { VERIFICATION_STATUS } from '../../lib/constants'
+import { ROUTES, VERIFICATION_STATUS } from '../../lib/constants'
+import { adminGetActivitySummary } from '../../services/patientManagementService'
 import { profileService } from '../../services/profileService'
 
 const VERIFICATION_FILTERS = [
@@ -60,6 +65,18 @@ const EMPTY_OVERVIEW = {
   },
 }
 
+const EMPTY_ACTIVITY = {
+  exercises: 0,
+  publishedExercises: 0,
+  patientTherapists: 0,
+  activePatientTherapists: 0,
+  exerciseAssignments: 0,
+  completedAssignments: 0,
+  exerciseSessions: 0,
+  completedSessions: 0,
+  appointments: 0,
+}
+
 function formatDateTime(dateString) {
   if (!dateString) return 'Unknown date'
   const date = new Date(dateString)
@@ -76,6 +93,7 @@ function formatDateTime(dateString) {
 export function AdminDashboard() {
   const { user, isConfigured } = useAuth()
   const [overview, setOverview] = useState(EMPTY_OVERVIEW)
+  const [activity, setActivity] = useState(EMPTY_ACTIVITY)
   const [notifications, setNotifications] = useState([])
   const [statusFilter, setStatusFilter] = useState('All')
   const [loading, setLoading] = useState(false)
@@ -88,6 +106,7 @@ export function AdminDashboard() {
   const loadAdminData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
       setOverview(EMPTY_OVERVIEW)
+      setActivity(EMPTY_ACTIVITY)
       setNotifications([])
       return
     }
@@ -95,11 +114,13 @@ export function AdminDashboard() {
     setLoading(true)
     setError('')
     try {
-      const [overviewData, adminNotifications] = await Promise.all([
+      const [overviewData, activityData, adminNotifications] = await Promise.all([
         profileService.getAdminOverviewData(),
+        adminGetActivitySummary(),
         profileService.getNotificationsForUser(user.id),
       ])
       setOverview(overviewData)
+      setActivity(activityData)
       setNotifications(adminNotifications)
     } catch (err) {
       setError(err?.message || 'Unable to load platform overview data from Supabase.')
@@ -163,11 +184,6 @@ export function AdminDashboard() {
     return Array.from(map.values())
   }, [therapists])
 
-  const unreadCount = useMemo(
-    () => notifications.filter((item) => !item.is_read).length,
-    [notifications]
-  )
-
   async function handleUpdateVerification(therapist, nextStatus) {
     if (!therapist?.user_id || updatingTherapistId) return
 
@@ -179,8 +195,12 @@ export function AdminDashboard() {
         therapistUserId: therapist.user_id,
         status: nextStatus,
       })
-      const refreshed = await profileService.getAdminOverviewData()
-      setOverview(refreshed)
+      const [refreshedOverview, refreshedActivity] = await Promise.all([
+        profileService.getAdminOverviewData(),
+        adminGetActivitySummary(),
+      ])
+      setOverview(refreshedOverview)
+      setActivity(refreshedActivity)
       setActionSuccess(
         `Updated ${therapist.full_name || 'therapist'} verification status to "${nextStatus}".`
       )
@@ -234,11 +254,49 @@ export function AdminDashboard() {
     },
   ]
 
+  const platformActivityRows = [
+    {
+      label: 'Exercise Library',
+      value: activity.exercises,
+      detail: `${activity.publishedExercises} published`,
+      icon: Dumbbell,
+      to: ROUTES.ADMIN_CLINICS,
+    },
+    {
+      label: 'Care Relationships',
+      value: activity.patientTherapists,
+      detail: `${activity.activePatientTherapists} active in patient_therapists`,
+      icon: Link2,
+      to: ROUTES.ADMIN_USERS,
+    },
+    {
+      label: 'Exercise Assignments',
+      value: activity.exerciseAssignments,
+      detail: `${activity.completedAssignments} completed`,
+      icon: ClipboardList,
+      to: ROUTES.ADMIN_USERS,
+    },
+    {
+      label: 'Logged Exercise Sessions',
+      value: activity.exerciseSessions,
+      detail: `${activity.completedSessions} completed sessions`,
+      icon: Activity,
+      to: ROUTES.ADMIN_CLINICS,
+    },
+    {
+      label: 'Appointments',
+      value: activity.appointments,
+      detail: 'Telehealth & in-clinic visits',
+      icon: CalendarClock,
+      to: ROUTES.ADMIN_USERS,
+    },
+  ]
+
   return (
     <div className="space-y-6">
       <SectionHeader
         title="Platform Governance & Admin Console"
-        subtitle="Verify occupational therapist credentials, monitor registered users and appointments, and track security readiness."
+        subtitle="Verify occupational therapist credentials, assign care relationships, govern the exercise library, and monitor platform activity."
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={isConfigured ? 'emerald' : 'amber'}>
@@ -266,8 +324,8 @@ export function AdminDashboard() {
         }
         description={
           isConfigured
-            ? 'User counts, therapist license applications, appointments, and notifications below are loaded directly from Supabase. Verification actions persist immediately via admin_set_therapist_verification.'
-            : 'Connect your Supabase project in .env to manage live therapist verifications and platform records.'
+            ? 'User counts, therapist license applications, Phase 3 exercise & assignment activity, appointments, and notifications below are loaded directly from Supabase.'
+            : 'Connect your Supabase project in .env to manage live therapist verifications, patient-therapist assignments, and exercise library governance.'
         }
       />
 
@@ -307,6 +365,7 @@ export function AdminDashboard() {
         </div>
       )}
 
+      {/* Primary KPI Row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Total Registered Users"
@@ -316,9 +375,11 @@ export function AdminDashboard() {
           accent="blue"
         />
         <StatCard
-          label="Pending Therapist Verifications"
+          label="Pending Verifications"
           value={loading ? '...' : counts.pendingVerifications}
-          helper="Requires OT license review"
+          helper={`${counts.verifiedTherapists} verified OT${
+            counts.verifiedTherapists === 1 ? '' : 's'
+          } active`}
           icon={ShieldAlert}
           accent="amber"
           badge={
@@ -328,19 +389,17 @@ export function AdminDashboard() {
           }
         />
         <StatCard
-          label="Scheduled Appointments"
-          value={loading ? '...' : counts.appointments}
-          helper={`${counts.verifiedTherapists} verified OT${
-            counts.verifiedTherapists === 1 ? '' : 's'
-          } active`}
-          icon={CalendarClock}
+          label="Active Care Relationships"
+          value={loading ? '...' : activity.activePatientTherapists}
+          helper={`${activity.exerciseAssignments} assignments • ${activity.exerciseSessions} sessions`}
+          icon={Link2}
           accent="teal"
         />
         <StatCard
-          label="Platform Security Status"
-          value={isConfigured ? 'Active' : 'Staged'}
-          helper="Supabase Auth & RLS enabled"
-          icon={ShieldCheck}
+          label="Published Exercises"
+          value={loading ? '...' : activity.publishedExercises}
+          helper={`${activity.exercises} total in library • ${activity.appointments} appointments`}
+          icon={Dumbbell}
           accent="emerald"
           badge={
             <Badge tone={isConfigured ? 'emerald' : 'amber'}>
@@ -349,6 +408,55 @@ export function AdminDashboard() {
           }
         />
       </div>
+
+      {/* Phase 3 Platform Activity Summary */}
+      <Card>
+        <CardHeader
+          title="Phase 3 Clinical Activity Summary"
+          subtitle="Live counts across exercises, patient-therapist relationships, assignments, sessions, and appointments"
+          action={
+            <div className="flex flex-wrap items-center gap-2">
+              <Link to={ROUTES.ADMIN_USERS}>
+                <Button variant="secondary" size="sm">
+                  Assign Patients &amp; Therapists
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </Link>
+              <Link to={ROUTES.ADMIN_CLINICS}>
+                <Button variant="primary" size="sm">
+                  Govern Exercise Library
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+              </Link>
+            </div>
+          }
+        />
+        <CardBody>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {platformActivityRows.map((item) => {
+              const Icon = item.icon
+              return (
+                <Link
+                  key={item.label}
+                  to={item.to}
+                  className="group rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 transition-colors hover:border-sky-300 hover:bg-sky-50/40"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-600 group-hover:text-sky-800">
+                      {item.label}
+                    </span>
+                    <Icon className="h-4 w-4 text-sky-600" />
+                  </div>
+                  <p className="mt-2 font-display text-2xl font-bold text-slate-900 tabular-nums">
+                    {loading ? '...' : item.value}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">{item.detail}</p>
+                </Link>
+              )
+            })}
+          </div>
+        </CardBody>
+      </Card>
 
       {/* Therapist License Verification Queue */}
       <Card>
@@ -471,7 +579,7 @@ export function AdminDashboard() {
                           }
                         >
                           {isUpdating ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                           ) : null}
                           Verify Therapist
                         </Button>
@@ -555,7 +663,8 @@ export function AdminDashboard() {
               </p>
               {registeredClinics.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center text-xs text-slate-500">
-                  Clinic coverage will populate automatically as therapists register with their practice name.
+                  Clinic coverage will populate automatically as therapists register with their
+                  practice name.
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -584,75 +693,16 @@ export function AdminDashboard() {
 
         {/* Right column: Admin Notifications + Security Readiness */}
         <div className="space-y-6 lg:col-span-5">
-          <Card>
-            <CardHeader
-              title="Admin Notifications"
-              subtitle="Platform alerts and verification audit events"
-              action={
-                <Badge tone={unreadCount > 0 ? 'blue' : 'slate'}>
-                  <Bell className="h-3 w-3" />
-                  {unreadCount} Unread
-                </Badge>
-              }
-            />
-            <CardBody className="space-y-3">
-              {loading ? (
-                <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-500">
-                  <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
-                  Loading notifications...
-                </div>
-              ) : notifications.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 px-4 py-6 text-center">
-                  <Bell className="mx-auto h-5 w-5 text-slate-300" />
-                  <p className="mt-2 text-xs font-medium text-slate-700">No admin notifications</p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Governance alerts for your admin account will appear here.
-                  </p>
-                </div>
-              ) : (
-                <div className="max-h-[220px] space-y-2.5 overflow-y-auto pr-1">
-                  {notifications.map((item) => (
-                    <div
-                      key={item.id}
-                      className={`rounded-xl border p-3.5 transition-colors ${
-                        item.is_read
-                          ? 'border-slate-200/80 bg-white'
-                          : 'border-sky-200 bg-sky-50/50'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-sm font-semibold text-slate-900">{item.title}</p>
-                        <Badge tone={item.is_read ? 'slate' : 'blue'}>
-                          {item.is_read ? 'Read' : 'New'}
-                        </Badge>
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-600">{item.message}</p>
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-400">
-                          {formatDateTime(item.created_at)}
-                        </span>
-                        {!item.is_read && (
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            disabled={markingReadId === item.id}
-                            onClick={() => handleMarkAsRead(item.id)}
-                          >
-                            {markingReadId === item.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <Check className="h-3 w-3" />
-                            )}
-                            Mark Read
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </CardBody>
-          </Card>
+          <NotificationsCard
+            notifications={notifications}
+            loading={loading}
+            onMarkAsRead={handleMarkAsRead}
+            markingReadId={markingReadId}
+            onRefresh={isConfigured ? loadAdminData : undefined}
+            title="Admin Notifications"
+            subtitle="Platform alerts and verification audit events"
+            emptyMessage="No admin notifications"
+          />
 
           <Card>
             <CardHeader

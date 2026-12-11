@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Activity,
   AlertCircle,
-  Bell,
+  ArrowRight,
+  Award,
+  Building2,
+  Calendar,
   CalendarClock,
-  Check,
   CheckCircle2,
-  Circle,
   ClipboardCheck,
   Clock,
+  Dumbbell,
   Loader2,
-  MapPin,
+  Mail,
   Phone,
+  PlayCircle,
   RefreshCw,
-  RotateCcw,
+  Repeat,
   Save,
-  Target,
+  ShieldCheck,
+  Stethoscope,
   User,
-  Video,
 } from 'lucide-react'
+import { AppointmentsCard } from '../../components/rehab/AppointmentsCard'
+import { NotificationsCard } from '../../components/rehab/NotificationsCard'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -26,107 +32,39 @@ import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { StatCard } from '../../components/ui/StatCard'
 import { useAuth } from '../../context/AuthContext'
+import { ROLES, ROUTES } from '../../lib/constants'
+import {
+  getAssignedTherapistsForPatient,
+  getAssignmentsForPatient,
+  getExerciseSessionsForPatient,
+  getPatientProgress,
+  summarizePatientMetrics,
+} from '../../services/patientManagementService'
 import { profileService } from '../../services/profileService'
 
-const INITIAL_EXERCISES = [
-  {
-    id: 'ex-1',
-    title: 'Theraputty Pinch & Opposition Progression',
-    category: 'Fine Motor',
-    setsReps: '3 sets × 12 reps per hand',
-    duration: '10 min',
-    therapistNote: 'Maintain soft thumb-to-index pad contact; pause if joint soreness exceeds 3/10.',
-    completed: true,
-  },
-  {
-    id: 'ex-2',
-    title: 'Tendon Gliding Sequence (Hook, Fist, Tabletop)',
-    category: 'Range of Motion',
-    setsReps: '2 sets × 10 smooth cycles',
-    duration: '8 min',
-    therapistNote: 'Move slowly through each position without forcing end-range flexion.',
-    completed: true,
-  },
-  {
-    id: 'ex-3',
-    title: 'Buttoning & Zipper Sequencing Board (ADL)',
-    category: 'ADL',
-    setsReps: '3 timed practice rounds',
-    duration: '12 min',
-    therapistNote: 'Focus on steady bilateral hand placement rather than speed.',
-    completed: false,
-  },
-  {
-    id: 'ex-4',
-    title: 'Forearm Pronation / Supination with Light Dowel',
-    category: 'Range of Motion',
-    setsReps: '3 sets × 10 reps',
-    duration: '8 min',
-    therapistNote: 'Keep elbow tucked gently at 90° against your side during rotation.',
-    completed: false,
-  },
-  {
-    id: 'ex-5',
-    title: 'Pegboard Transfer & Precision Release',
-    category: 'Fine Motor',
-    setsReps: '2 full board cycles',
-    duration: '10 min',
-    therapistNote: 'Use tripod grasp and release cleanly without wrist compensation.',
-    completed: false,
-  },
-]
+const ASSIGNMENT_STATUS_TONE = {
+  Completed: 'emerald',
+  'In Progress': 'blue',
+  Assigned: 'teal',
+  Missed: 'amber',
+  Cancelled: 'slate',
+}
 
-const ADL_MILESTONES = [
-  {
-    id: 'ms-1',
-    title: 'Tripod Pinch & Precision Grip Control',
-    domain: 'Fine Motor',
-    progress: 82,
-    status: 'Steady Progress',
-    tone: 'teal',
-    note: 'Consistent improvement across pegboard and writing endurance sets.',
-  },
-  {
-    id: 'ms-2',
-    title: 'Independent Dressing & Fastener Tasks',
-    domain: 'Activities of Daily Living',
-    progress: 74,
-    status: 'Approaching Goal',
-    tone: 'blue',
-    note: 'Buttoning accuracy improved; working on sustained collar fasteners.',
-  },
-  {
-    id: 'ms-3',
-    title: 'Wrist & Forearm Active Range of Motion',
-    domain: 'Range of Motion',
-    progress: 68,
-    status: 'In Focus',
-    tone: 'amber',
-    note: 'Supination nearing clinical target; continue gentle dowel rotations.',
-  },
-  {
-    id: 'ms-4',
-    title: 'Safe Meal Prep & Utensil Control',
-    domain: 'Activities of Daily Living',
-    progress: 64,
-    status: 'In Focus',
-    tone: 'slate',
-    note: 'Adaptive grip sleeve helping reduce mid-task hand fatigue.',
-  },
-]
-
-const CATEGORY_FILTERS = ['All', 'Fine Motor', 'ADL', 'Range of Motion']
-
-const APPOINTMENT_STATUS_TONE = {
-  scheduled: 'teal',
-  rescheduled: 'amber',
-  completed: 'emerald',
-  cancelled: 'rose',
+const SESSION_STATUS_TONE = {
+  Completed: 'emerald',
+  'In Progress': 'blue',
+  'Stopped Early': 'amber',
 }
 
 function formatDate(dateString) {
   if (!dateString) return 'Not provided'
-  const date = new Date(dateString)
+  const date =
+    typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString)
+      ? (() => {
+          const [y, m, d] = dateString.split('-').map(Number)
+          return new Date(y, m - 1, d)
+        })()
+      : new Date(dateString)
   if (Number.isNaN(date.getTime())) return dateString
   return new Intl.DateTimeFormat(undefined, {
     year: 'numeric',
@@ -148,25 +86,16 @@ function formatDateTime(dateString) {
   }).format(date)
 }
 
-function formatShortDateTime(dateString) {
-  if (!dateString) return 'None'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
-}
-
 export function PatientDashboard() {
   const { user, profile, roleProfile, role, refreshProfile, isConfigured } = useAuth()
-  const [exercises, setExercises] = useState(INITIAL_EXERCISES)
-  const [selectedCategory, setSelectedCategory] = useState('All')
 
+  const [assignedTherapists, setAssignedTherapists] = useState([])
+  const [assignments, setAssignments] = useState([])
+  const [sessions, setSessions] = useState([])
+  const [progressRows, setProgressRows] = useState([])
   const [appointments, setAppointments] = useState([])
   const [notifications, setNotifications] = useState([])
+
   const [dataLoading, setDataLoading] = useState(false)
   const [fetchError, setFetchError] = useState('')
   const [markingReadId, setMarkingReadId] = useState(null)
@@ -184,6 +113,10 @@ export function PatientDashboard() {
 
   const loadDashboardData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
+      setAssignedTherapists([])
+      setAssignments([])
+      setSessions([])
+      setProgressRows([])
       setAppointments([])
       setNotifications([])
       return
@@ -192,16 +125,24 @@ export function PatientDashboard() {
     setDataLoading(true)
     setFetchError('')
     try {
-      const [appts, notifs] = await Promise.all([
-        profileService.getAppointmentsForUser({ userId: user.id, role }),
-        profileService.getNotificationsForUser(user.id),
-      ])
+      const [therapists, patientAssignments, patientSessions, patientProgress, appts, notifs] =
+        await Promise.all([
+          getAssignedTherapistsForPatient(user.id),
+          getAssignmentsForPatient(user.id),
+          getExerciseSessionsForPatient(user.id),
+          getPatientProgress(user.id),
+          profileService.getAppointmentsForUser({ userId: user.id, role: role || ROLES.PATIENT }),
+          profileService.getNotificationsForUser(user.id),
+        ])
+
+      setAssignedTherapists(therapists)
+      setAssignments(patientAssignments)
+      setSessions(patientSessions)
+      setProgressRows(patientProgress)
       setAppointments(appts)
       setNotifications(notifs)
     } catch (err) {
-      setFetchError(
-        err?.message || 'Unable to load your appointments and notifications from Supabase.'
-      )
+      setFetchError(err?.message || 'Unable to load your rehabilitation dashboard data.')
     } finally {
       setDataLoading(false)
     }
@@ -214,50 +155,38 @@ export function PatientDashboard() {
   const displayName =
     profile?.full_name || user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Patient'
 
-  const completedCount = useMemo(
-    () => exercises.filter((item) => item.completed).length,
-    [exercises]
+  const metrics = useMemo(
+    () => summarizePatientMetrics(assignments, sessions, progressRows),
+    [assignments, sessions, progressRows]
   )
 
-  const filteredExercises = useMemo(() => {
-    if (selectedCategory === 'All') return exercises
-    return exercises.filter((item) => item.category === selectedCategory)
-  }, [exercises, selectedCategory])
+  const activePendingAssignments = useMemo(
+    () =>
+      assignments.filter(
+        (item) => item.status === 'Assigned' || item.status === 'In Progress'
+      ),
+    [assignments]
+  )
 
-  // Base adherence preview reflects prior completed weekly preview tasks + today's checked tasks
-  const weeklyAdherencePercent = useMemo(() => {
-    const totalWeeklyTasks = 24
-    const completedWeeklyTasks = 17 + completedCount
-    return Math.min(100, Math.round((completedWeeklyTasks / totalWeeklyTasks) * 100))
-  }, [completedCount])
+  const displayExercises = useMemo(() => {
+    if (metrics.todayAssignments.length > 0) return metrics.todayAssignments
+    return activePendingAssignments.slice(0, 5)
+  }, [metrics.todayAssignments, activePendingAssignments])
 
-  const todayCompletionPercent = Math.round((completedCount / exercises.length) * 100)
-
-  const nextAppointment = useMemo(() => {
-    const now = Date.now()
+  const upcomingAppointments = useMemo(() => {
+    const startOfToday = new Date()
+    startOfToday.setHours(0, 0, 0, 0)
     const active = appointments.filter(
       (item) => item.status === 'scheduled' || item.status === 'rescheduled'
     )
-    const upcoming = active.find((item) => new Date(item.appointment_date).getTime() >= now)
-    return upcoming || active[0] || null
+    const future = active.filter((item) => {
+      const dt = new Date(item.appointment_date)
+      return !Number.isNaN(dt.getTime()) && dt.getTime() >= startOfToday.getTime()
+    })
+    return future.length > 0 ? future : active
   }, [appointments])
 
-  const unreadCount = useMemo(
-    () => notifications.filter((item) => !item.is_read).length,
-    [notifications]
-  )
-
-  function toggleExercise(id) {
-    setExercises((prev) =>
-      prev.map((item) =>
-        item.id === id ? { ...item, completed: !item.completed } : item
-      )
-    )
-  }
-
-  function resetChecklist() {
-    setExercises(INITIAL_EXERCISES)
-  }
+  const recentSessions = useMemo(() => sessions.slice(0, 5), [sessions])
 
   async function handleMarkAsRead(notificationId) {
     if (!notificationId || markingReadId) return
@@ -300,95 +229,423 @@ export function PatientDashboard() {
     <div className="space-y-6">
       <SectionHeader
         title={`Welcome back, ${displayName}`}
-        subtitle="Manage your clinical profile, upcoming occupational therapy appointments, notifications, and daily home exercise preview."
+        subtitle="Track today's prescribed exercises, connect with your assigned occupational therapist, and log your daily recovery sessions."
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge tone="teal">
-              {roleProfile?.rehab_focus || 'Occupational Therapy Track'}
-            </Badge>
-            <Button variant="secondary" size="sm" onClick={resetChecklist}>
-              <RotateCcw className="h-3.5 w-3.5" />
-              Reset Exercise Preview
+          <div className="flex flex-wrap items-center gap-2.5">
+            {roleProfile?.rehab_focus && (
+              <Badge tone="teal">{roleProfile.rehab_focus}</Badge>
+            )}
+            <Link to={ROUTES.PATIENT_PROGRAM}>
+              <Button variant="teal" size="lg">
+                <Dumbbell className="h-4 w-4" />
+                My Exercise Program
+              </Button>
+            </Link>
+            <Button
+              variant="secondary"
+              size="lg"
+              onClick={loadDashboardData}
+              disabled={dataLoading || !isConfigured}
+            >
+              <RefreshCw className={`h-4 w-4 ${dataLoading ? 'animate-spin' : ''}`} />
+              Refresh
             </Button>
           </div>
         }
       />
 
-      <IntegrationBanner
-        mode="supabase"
-        title={
-          isConfigured
-            ? 'Live Profile, Appointments & Notifications Connected'
-            : 'Supabase Configuration Pending — Preview Mode'
-        }
-        description={
-          isConfigured
-            ? 'Your patient profile, emergency contact, rehabilitation notes, scheduled appointments, and notifications sync directly with Supabase. The Home Exercise Checklist and ADL Milestones below remain Phase 1 UI previews until Phase 3 exercise tables are added.'
-            : 'Connect your Supabase project in .env to load live patient profile records, appointments, and notifications.'
-        }
-      />
+      {!isConfigured && (
+        <IntegrationBanner
+          mode="supabase"
+          title="Supabase Configuration Pending — Connect Database"
+          description="Connect your Supabase project in .env to load your prescribed exercises, therapist care team, session logs, appointments, and notifications."
+        />
+      )}
 
       {fetchError && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-sm text-rose-900"
         >
           <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
+            <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
             <span>{fetchError}</span>
           </div>
-          <Button variant="secondary" size="sm" onClick={loadDashboardData}>
-            <RefreshCw className="h-3.5 w-3.5" />
+          <Button variant="secondary" size="md" onClick={loadDashboardData}>
+            <RefreshCw className="h-4 w-4" />
             Retry
           </Button>
         </div>
       )}
 
+      {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="Weekly Adherence (Preview)"
-          value={`${weeklyAdherencePercent}%`}
-          helper="Phase 1 UI exercise preview"
-          icon={Activity}
+          label="Today's Assigned Exercises"
+          value={
+            dataLoading
+              ? '...'
+              : `${metrics.todayCompletedCount} / ${metrics.todayAssignmentsCount}`
+          }
+          helper={
+            metrics.todayAssignmentsCount > 0
+              ? `${metrics.todayAssignmentsCount - metrics.todayCompletedCount} remaining today`
+              : `${activePendingAssignments.length} active overall`
+          }
+          icon={ClipboardCheck}
           accent="teal"
-          badge={<Badge tone="teal">UI Preview</Badge>}
         />
         <StatCard
-          label="Assigned Exercises (Preview)"
-          value={`${completedCount} / ${exercises.length}`}
-          helper={`${todayCompletionPercent}% checked today`}
-          icon={ClipboardCheck}
+          label="Weekly Completion"
+          value={dataLoading ? '...' : `${metrics.weeklyCompletionRate}%`}
+          helper={`${metrics.weeklyCompletedCount} completed session${
+            metrics.weeklyCompletedCount === 1 ? '' : 's'
+          } in 7 days`}
+          icon={Activity}
           accent="blue"
         />
         <StatCard
-          label="Next Therapy Session"
-          value={
-            dataLoading
-              ? 'Loading...'
-              : nextAppointment
-                ? formatShortDateTime(nextAppointment.appointment_date)
-                : 'None scheduled'
-          }
-          helper={
-            nextAppointment
-              ? `${nextAppointment.session_mode === 'telehealth' ? 'Telehealth' : 'In-Clinic'} • ${
-                  nextAppointment.therapist_name || 'Assigned OT'
-                }`
-              : `${appointments.length} total appointment${appointments.length === 1 ? '' : 's'}`
-          }
-          icon={CalendarClock}
+          label="Completed Exercises"
+          value={dataLoading ? '...' : String(metrics.completedAssignmentsCount)}
+          helper={`${metrics.totalCompletedSessions} total completed session${
+            metrics.totalCompletedSessions === 1 ? '' : 's'
+          }`}
+          icon={CheckCircle2}
           accent="emerald"
         />
         <StatCard
-          label="Active Rehab Goals"
-          value="4 Goals"
+          label="Pending Exercises"
+          value={dataLoading ? '...' : String(metrics.pendingAssignmentsCount)}
           helper={
-            unreadCount > 0
-              ? `${unreadCount} unread notification${unreadCount === 1 ? '' : 's'}`
-              : 'All notifications read'
+            metrics.inProgressAssignmentsCount > 0
+              ? `${metrics.inProgressAssignmentsCount} currently in progress`
+              : 'Assigned & awaiting completion'
           }
-          icon={Target}
+          icon={Clock}
           accent="amber"
+        />
+      </div>
+
+      {/* Today's Assigned Exercises + Assigned Therapist */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Card className="lg:col-span-7">
+          <CardHeader
+            title={
+              metrics.todayAssignments.length > 0
+                ? "Today's Assigned Exercises"
+                : 'Your Prescribed Exercises'
+            }
+            subtitle={
+              metrics.todayAssignments.length > 0
+                ? `Scheduled for ${formatDate(metrics.todayDateStr)} — select Start Exercise to begin and log your session`
+                : 'Active exercises assigned by your occupational therapist'
+            }
+            action={
+              <Link to={ROUTES.PATIENT_PROGRAM}>
+                <Button variant="soft" size="md">
+                  View Full Program
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+            }
+          />
+          <CardBody className="space-y-3">
+            {dataLoading ? (
+              <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-500">
+                <Loader2 className="h-5 w-5 animate-spin text-teal-600" />
+                Loading your assigned exercises...
+              </div>
+            ) : displayExercises.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 px-5 py-10 text-center">
+                <Dumbbell className="mx-auto h-8 w-8 text-slate-300" />
+                <p className="mt-3 text-base font-semibold text-slate-800">
+                  No exercises assigned for today yet
+                </p>
+                <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-slate-500">
+                  When your occupational therapist assigns personalized exercises, they will appear
+                  here. You can also explore general educational demonstrations anytime.
+                </p>
+                <div className="mt-5">
+                  <Link to={ROUTES.PATIENT_PROGRAM}>
+                    <Button variant="teal" size="lg">
+                      <PlayCircle className="h-4 w-4" />
+                      Browse Educational Exercise Library
+                    </Button>
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {displayExercises.map((assignment) => {
+                  const exercise = assignment.exercise
+                  const title = exercise?.title || 'Assigned Rehabilitation Exercise'
+                  const category = exercise?.category || 'Rehabilitation'
+                  const isDone = assignment.status === 'Completed'
+
+                  return (
+                    <div
+                      key={assignment.id}
+                      className={`rounded-2xl border p-4 transition-colors ${
+                        isDone
+                          ? 'border-emerald-200/80 bg-emerald-50/35'
+                          : 'border-slate-200/80 bg-white hover:border-teal-200'
+                      }`}
+                    >
+                      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge tone="teal">{category}</Badge>
+                            <Badge tone={ASSIGNMENT_STATUS_TONE[assignment.status] || 'slate'}>
+                              {assignment.status}
+                            </Badge>
+                            <span className="inline-flex items-center gap-1 text-xs text-slate-500">
+                              <Calendar className="h-3.5 w-3.5" />
+                              {formatDate(assignment.scheduled_date)}
+                            </span>
+                          </div>
+
+                          <h4 className="font-display text-base font-semibold text-slate-900">
+                            {title}
+                          </h4>
+
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                              <Repeat className="h-3.5 w-3.5 text-teal-600" />
+                              Target: {assignment.target_repetitions} reps
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 font-medium text-slate-700">
+                              <Clock className="h-3.5 w-3.5 text-sky-600" />
+                              Target: {assignment.target_duration} min
+                            </span>
+                          </div>
+
+                          {assignment.instructions && (
+                            <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-700">
+                              <span className="font-semibold text-slate-800">
+                                Therapist instructions:{' '}
+                              </span>
+                              {assignment.instructions}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="shrink-0">
+                          <Link
+                            to={`/patient/exercises/${assignment.exercise_id}?assignmentId=${assignment.id}`}
+                          >
+                            <Button
+                              variant={isDone ? 'secondary' : 'teal'}
+                              size="lg"
+                              className="w-full sm:w-auto"
+                            >
+                              <PlayCircle className="h-4 w-4" />
+                              {isDone ? 'Review / Repeat' : 'Start Exercise'}
+                            </Button>
+                          </Link>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        {/* Assigned Therapist Card */}
+        <Card className="lg:col-span-5">
+          <CardHeader
+            title="Assigned Occupational Therapist"
+            subtitle="Your active clinical care relationship"
+            action={
+              <Badge tone={assignedTherapists.length > 0 ? 'teal' : 'slate'}>
+                <Stethoscope className="h-3 w-3" />
+                {assignedTherapists.length > 0 ? 'Active Care Team' : 'Unassigned'}
+              </Badge>
+            }
+          />
+          <CardBody className="space-y-4">
+            {dataLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
+                Loading care team...
+              </div>
+            ) : assignedTherapists.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-8 text-center">
+                <Stethoscope className="mx-auto h-7 w-7 text-slate-300" />
+                <p className="mt-2.5 text-sm font-semibold text-slate-800">
+                  No therapist assigned yet
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                  Once a clinic administrator links your account to a verified occupational
+                  therapist, their credentials, clinic details, and personalized exercises will
+                  appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {assignedTherapists.map((therapist) => (
+                  <div
+                    key={therapist.id}
+                    className="space-y-3 rounded-2xl border border-teal-200/80 bg-gradient-to-br from-teal-50/50 to-sky-50/40 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-teal-600 text-white shadow-xs">
+                          <Stethoscope className="h-5 w-5" />
+                        </span>
+                        <div>
+                          <h4 className="font-display text-base font-semibold text-slate-900">
+                            {therapist.full_name}
+                          </h4>
+                          {therapist.specialization && (
+                            <p className="text-xs font-medium text-teal-700">
+                              {therapist.specialization}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {therapist.verification_status === 'verified' && (
+                        <Badge tone="emerald">
+                          <ShieldCheck className="h-3 w-3" />
+                          Verified
+                        </Badge>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2 text-xs text-slate-600 sm:grid-cols-2">
+                      {therapist.qualification && (
+                        <div className="flex items-center gap-1.5">
+                          <Award className="h-3.5 w-3.5 shrink-0 text-teal-600" />
+                          <span className="truncate">{therapist.qualification}</span>
+                        </div>
+                      )}
+                      {therapist.clinic_name && (
+                        <div className="flex items-center gap-1.5">
+                          <Building2 className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                          <span className="truncate">{therapist.clinic_name}</span>
+                        </div>
+                      )}
+                      {therapist.phone && (
+                        <div className="flex items-center gap-1.5">
+                          <Phone className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          <span>{therapist.phone}</span>
+                        </div>
+                      )}
+                      {therapist.email && (
+                        <div className="flex items-center gap-1.5">
+                          <Mail className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                          <span className="truncate">{therapist.email}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-teal-200/60 pt-2.5 text-[11px] text-slate-500">
+                      <span>Assigned {formatDate(therapist.assigned_at)}</span>
+                      {therapist.experience_years !== null &&
+                        therapist.experience_years !== undefined && (
+                          <span>{therapist.experience_years} yrs clinical experience</span>
+                        )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+      </div>
+
+      {/* Recent Exercise Activity + Upcoming Appointments */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <Card className="lg:col-span-7">
+          <CardHeader
+            title="Recent Exercise Activity"
+            subtitle="Your latest self-logged exercise sessions"
+            action={
+              <Link to={ROUTES.PATIENT_SESSIONS}>
+                <Button variant="secondary" size="md">
+                  Full Session History
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              </Link>
+            }
+          />
+          <CardBody className="space-y-3">
+            {dataLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
+                Loading recent activity...
+              </div>
+            ) : recentSessions.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-200 px-4 py-8 text-center">
+                <Activity className="mx-auto h-7 w-7 text-slate-300" />
+                <p className="mt-2 text-sm font-semibold text-slate-700">
+                  No exercise sessions logged yet
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Open any exercise from your program to log repetitions, duration, and recovery
+                  notes.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80">
+                {recentSessions.map((session) => (
+                  <div
+                    key={session.id}
+                    className="flex flex-col gap-2.5 p-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="text-sm font-semibold text-slate-900">
+                          {session.exercise?.title || 'Rehabilitation Exercise'}
+                        </p>
+                        <Badge
+                          tone={SESSION_STATUS_TONE[session.completion_status] || 'slate'}
+                        >
+                          {session.completion_status}
+                        </Badge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                        <span>{session.completed_repetitions} reps</span>
+                        <span>{session.completed_duration} min</span>
+                        <span>{formatDateTime(session.completed_at)}</span>
+                      </div>
+                      {session.patient_notes && (
+                        <p className="text-xs italic text-slate-600">
+                          &ldquo;{session.patient_notes}&rdquo;
+                        </p>
+                      )}
+                    </div>
+                    <Link to={`/patient/exercises/${session.exercise_id}`} className="shrink-0">
+                      <Button variant="ghost" size="sm">
+                        Open Exercise
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Button>
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        <AppointmentsCard
+          className="lg:col-span-5"
+          appointments={upcomingAppointments}
+          loading={dataLoading}
+          role={ROLES.PATIENT}
+          onRefresh={loadDashboardData}
+          title="Upcoming Appointments"
+          subtitle="Scheduled telehealth and clinic visits"
+          emptyMessage="No upcoming appointments scheduled"
+          action={
+            <Link to={ROUTES.PATIENT_SESSIONS}>
+              <Button variant="ghost" size="sm">
+                <CalendarClock className="h-3.5 w-3.5" />
+                View All
+              </Button>
+            </Link>
+          }
         />
       </div>
 
@@ -401,7 +658,7 @@ export function PatientDashboard() {
             action={
               <Badge tone="teal">
                 <User className="h-3 w-3" />
-                Verified Account
+                Patient Account
               </Badge>
             }
           />
@@ -451,7 +708,10 @@ export function PatientDashboard() {
               </div>
             </div>
 
-            <form onSubmit={handleSaveCareProfile} className="space-y-4 border-t border-slate-100 pt-4">
+            <form
+              onSubmit={handleSaveCareProfile}
+              className="space-y-4 border-t border-slate-100 pt-4"
+            >
               <div>
                 <label
                   htmlFor="patient-emergency-contact"
@@ -468,7 +728,7 @@ export function PatientDashboard() {
                     setSaveSuccess('')
                   }}
                   placeholder="Name and phone number (e.g. Alex Alvarez — (555) 234-5678)"
-                  className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
 
@@ -488,7 +748,7 @@ export function PatientDashboard() {
                     setSaveSuccess('')
                   }}
                   placeholder="Share symptoms, daily living goals, or questions for your occupational therapist..."
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
                 />
               </div>
 
@@ -503,24 +763,24 @@ export function PatientDashboard() {
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-slate-500">
-                  Saved directly to your <code className="font-mono">patient_profiles</code> record.
+                  Saved directly to your clinical profile in Supabase.
                 </p>
                 <Button
                   type="submit"
                   variant="teal"
-                  size="sm"
+                  size="lg"
                   disabled={!isConfigured || !user?.id || savingProfile}
                 >
                   {savingProfile ? (
                     <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin" />
                       Saving...
                     </>
                   ) : (
                     <>
-                      <Save className="h-3.5 w-3.5" />
+                      <Save className="h-4 w-4" />
                       Save Care Details
                     </>
                   )}
@@ -530,325 +790,23 @@ export function PatientDashboard() {
           </CardBody>
         </Card>
 
-        {/* Notifications */}
-        <Card className="lg:col-span-5">
-          <CardHeader
-            title="Care Notifications"
-            subtitle="Account and therapy updates from RehabCare"
-            action={
-              <Badge tone={unreadCount > 0 ? 'teal' : 'slate'}>
-                <Bell className="h-3 w-3" />
-                {unreadCount} Unread
-              </Badge>
-            }
-          />
-          <CardBody className="space-y-3">
-            {dataLoading ? (
-              <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
-                Loading notifications...
-              </div>
-            ) : notifications.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center">
-                <Bell className="mx-auto h-6 w-6 text-slate-300" />
-                <p className="mt-2 text-sm font-medium text-slate-700">No notifications yet</p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  Updates about your profile, appointments, and care team will appear here.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
-                {notifications.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`rounded-xl border p-3.5 transition-colors ${
-                      item.is_read
-                        ? 'border-slate-200/80 bg-white'
-                        : 'border-teal-200 bg-teal-50/50'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-sm font-semibold text-slate-900">{item.title}</p>
-                      <Badge tone={item.is_read ? 'slate' : 'teal'}>
-                        {item.is_read ? 'Read' : 'New'}
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{item.message}</p>
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400">
-                        {formatDateTime(item.created_at)}
-                      </span>
-                      {!item.is_read && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={markingReadId === item.id}
-                          onClick={() => handleMarkAsRead(item.id)}
-                        >
-                          {markingReadId === item.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Check className="h-3 w-3" />
-                          )}
-                          Mark Read
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardBody>
-        </Card>
-      </div>
-
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Today's Home Exercise Checklist (Phase 1 UI Preview) */}
-        <Card className="lg:col-span-7">
-          <CardHeader
-            title="Today's Home Exercise Checklist"
-            subtitle="Phase 1 UI preview — interactive local checklist until Phase 3 exercise tables are added."
-            action={
-              <div className="flex items-center gap-2">
-                <Badge tone="slate">Phase 1 UI Preview</Badge>
-                <Badge tone={completedCount === exercises.length ? 'emerald' : 'teal'}>
-                  {completedCount} of {exercises.length} Done
-                </Badge>
-              </div>
-            }
-          />
-          <CardBody className="space-y-4">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-600">
-                <span className="font-medium">Daily Session Progress (Preview)</span>
-                <span className="font-semibold text-teal-700 tabular-nums">
-                  {todayCompletionPercent}%
-                </span>
-              </div>
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className="h-full rounded-full bg-teal-600 transition-all duration-300"
-                  style={{ width: `${todayCompletionPercent}%` }}
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5 pt-1">
-              {CATEGORY_FILTERS.map((category) => {
-                const active = selectedCategory === category
-                return (
-                  <button
-                    key={category}
-                    type="button"
-                    onClick={() => setSelectedCategory(category)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                      active
-                        ? 'bg-teal-600 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-                    }`}
-                  >
-                    {category}
-                  </button>
-                )
-              })}
-            </div>
-
-            <div className="divide-y divide-slate-100 rounded-xl border border-slate-200/80">
-              {filteredExercises.map((exercise) => (
-                <div
-                  key={exercise.id}
-                  className={`flex items-start gap-3.5 p-4 transition-colors ${
-                    exercise.completed ? 'bg-teal-50/40' : 'bg-white hover:bg-slate-50/70'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleExercise(exercise.id)}
-                    aria-pressed={exercise.completed}
-                    aria-label={`Mark ${exercise.title} as ${
-                      exercise.completed ? 'incomplete' : 'complete'
-                    }`}
-                    className="mt-0.5 shrink-0 rounded-full text-teal-600 transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 focus-visible:ring-offset-2"
-                  >
-                    {exercise.completed ? (
-                      <CheckCircle2 className="h-5 w-5 text-teal-600" />
-                    ) : (
-                      <Circle className="h-5 w-5 text-slate-300 hover:text-teal-500" />
-                    )}
-                  </button>
-
-                  <div className="min-w-0 flex-1 space-y-1.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p
-                        className={`text-sm font-semibold ${
-                          exercise.completed
-                            ? 'text-slate-500 line-through'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {exercise.title}
-                      </p>
-                      <Badge
-                        tone={
-                          exercise.category === 'Fine Motor'
-                            ? 'teal'
-                            : exercise.category === 'ADL'
-                              ? 'blue'
-                              : 'amber'
-                        }
-                      >
-                        {exercise.category}
-                      </Badge>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                      <span className="font-medium text-slate-700">{exercise.setsReps}</span>
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3.5 w-3.5" />
-                        {exercise.duration}
-                      </span>
-                    </div>
-
-                    <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600">
-                      <span className="font-semibold text-slate-700">Therapist note: </span>
-                      {exercise.therapistNote}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </CardBody>
-        </Card>
-
-        {/* Live Appointments from Supabase */}
-        <div className="space-y-6 lg:col-span-5">
-          <Card>
-            <CardHeader
-              title="Your Therapy Appointments"
-              subtitle="Live scheduled telehealth and clinic visits from Supabase"
-              action={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={loadDashboardData}
-                  disabled={dataLoading}
-                  aria-label="Refresh appointments"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${dataLoading ? 'animate-spin' : ''}`} />
-                </Button>
-              }
-            />
-            <CardBody className="space-y-3">
-              {dataLoading ? (
-                <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
-                  <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
-                  Loading appointments...
-                </div>
-              ) : appointments.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center">
-                  <CalendarClock className="mx-auto h-6 w-6 text-slate-300" />
-                  <p className="mt-2 text-sm font-medium text-slate-700">
-                    No appointments scheduled yet
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500">
-                    Once your occupational therapist schedules a telehealth or in-clinic visit, it will appear here automatically.
-                  </p>
-                </div>
-              ) : (
-                appointments.map((session) => {
-                  const isTelehealth = session.session_mode === 'telehealth'
-                  return (
-                    <div
-                      key={session.id}
-                      className="space-y-2.5 rounded-xl border border-slate-200/80 p-4"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-sky-700">
-                          {formatDateTime(session.appointment_date)}
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <Badge tone={isTelehealth ? 'teal' : 'blue'}>
-                            {isTelehealth ? (
-                              <Video className="h-3 w-3" />
-                            ) : (
-                              <MapPin className="h-3 w-3" />
-                            )}
-                            {isTelehealth ? 'Telehealth' : 'In-Clinic'}
-                          </Badge>
-                          <Badge tone={APPOINTMENT_STATUS_TONE[session.status] || 'slate'}>
-                            {session.status}
-                          </Badge>
-                        </div>
-                      </div>
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">
-                          {session.therapist_name || 'Assigned Occupational Therapist'}
-                        </p>
-                        {session.notes && (
-                          <p className="mt-0.5 text-xs text-slate-600">{session.notes}</p>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })
-              )}
-            </CardBody>
-          </Card>
-        </div>
-      </div>
-
-      {/* Recovery & ADL Milestones (Phase 1 UI Preview) */}
-      <Card>
-        <CardHeader
-          title="Recovery & ADL Milestones"
-          subtitle="Phase 1 UI preview — functional independence targets will bind to Phase 3 clinical goal tables."
-          action={<Badge tone="slate">Phase 1 UI Preview</Badge>}
+        <NotificationsCard
+          className="lg:col-span-5"
+          notifications={notifications}
+          loading={dataLoading}
+          onMarkAsRead={handleMarkAsRead}
+          markingReadId={markingReadId}
+          onRefresh={loadDashboardData}
+          title="Care Notifications"
+          subtitle="Account, exercise, and therapy updates from RehabCare"
+          emptyMessage="No notifications yet"
         />
-        <CardBody>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {ADL_MILESTONES.map((milestone) => (
-              <div
-                key={milestone.id}
-                className="space-y-3 rounded-xl border border-slate-200/80 p-4"
-              >
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-medium uppercase tracking-wider text-slate-500">
-                      {milestone.domain}
-                    </p>
-                    <h4 className="mt-0.5 text-sm font-semibold text-slate-900">
-                      {milestone.title}
-                    </h4>
-                  </div>
-                  <Badge tone={milestone.tone}>{milestone.status}</Badge>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-500">Milestone Progress (Preview)</span>
-                    <span className="font-semibold text-slate-900 tabular-nums">
-                      {milestone.progress}%
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                    <div
-                      className="h-full rounded-full bg-sky-600"
-                      style={{ width: `${milestone.progress}%` }}
-                    />
-                  </div>
-                </div>
-
-                <p className="text-xs leading-relaxed text-slate-600">{milestone.note}</p>
-              </div>
-            ))}
-          </div>
-        </CardBody>
-      </Card>
+      </div>
 
       <IntegrationBanner
         mode="ai"
         title="AI Exercise Guidance — Pending Integration"
-        description="Context-aware home exercise guidance, safe pacing reminders, and patient Q&A assistance will appear here once the clinical AI model and backend safety layer are connected. No automated posture scoring or clinical advice is active in this preview."
+        description="Context-aware home exercise guidance, safe pacing reminders, and patient Q&A assistance will appear here once the clinical AI model and backend safety layer are connected. No automated posture scoring or clinical advice is active."
       />
     </div>
   )

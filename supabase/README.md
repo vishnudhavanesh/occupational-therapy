@@ -93,3 +93,115 @@ where role = 'admin';
 ```
 
 Once confirmed, sign in through `/login` with the operator account to access the Admin Console (`/admin`) and review pending therapist license verifications.
+
+---
+
+# RehabCare Phase 3 Migration & Verification Guide
+
+Phase 3 extends the database with the Exercise Library, Patient-Therapist Care Links, Therapist-Prescribed Exercise Assignments, Patient Exercise Sessions, Automated Progress Tracking, and stricter clinical RLS and trigger guards.
+
+> **Prerequisite**: Run [001_phase2_schema_and_rls.sql](./migrations/001_phase2_schema_and_rls.sql) first before applying Phase 3.
+
+## 4. Apply the Phase 3 Migration in Supabase SQL Editor
+
+1. Open your **Supabase Dashboard** and select your RehabCare project.
+2. Go to **SQL Editor** → **New query**.
+3. Open [002_phase3_schema_and_rls.sql](./migrations/002_phase3_schema_and_rls.sql) and paste its entire contents into the SQL Editor.
+4. Click **Run** to execute the migration.
+
+### What Phase 3 provisions
+
+- **Updated Authorization Helpers**:
+  - `public.therapist_has_patient_access(target_patient_id uuid)` and `public.patient_has_therapist_access(target_therapist_id uuid)` now check active `public.patient_therapists` links (`status = 'active'`) **or** `public.appointments` (while still requiring therapist verification).
+- **New Tables**:
+  - `public.exercises` — Categorized occupational therapy exercise catalog (`7` categories, `difficulty`, `duration_minutes`, `repetitions`, `instructions` JSON array, `precautions`, `video_url`, `thumbnail_url`, `created_by`, `is_published`).
+  - `public.exercise_bookmarks` — Per-user saved exercise bookmarks (`unique (user_id, exercise_id)`).
+  - `public.patient_therapists` — Admin-managed patient-therapist caseload relationships (`active`, `paused`, `completed`).
+  - `public.exercise_assignments` — Therapist-prescribed patient exercise plans with target reps, duration, scheduled date, and status (`Assigned`, `In Progress`, `Completed`, `Missed`, `Cancelled`).
+  - `public.exercise_sessions` — Patient-logged exercise session completions (`In Progress`, `Completed`, `Stopped Early`) and optional `patient_notes`.
+  - `public.patient_progress` — Computed `progress_percentage` (`0.00`–`100.00`) snapshots linked to exercises and optional assignments.
+- **Security Guards & Automation Triggers**:
+  - `set_updated_at()` triggers on `exercises` and `exercise_assignments`.
+  - `guard_exercise_assignments_update()` (`BEFORE UPDATE`) raises SQLSTATE `42501` if a patient attempts to directly modify a therapist assignment record, while permitting internal status transitions from `exercise_sessions` inserts.
+  - `sync_assignment_and_progress_from_session()` (`AFTER INSERT`, `SECURITY DEFINER`) automatically transitions eligible `exercise_assignments.status` (`Assigned` / `In Progress` → `In Progress` or `Completed`) and inserts a computed `patient_progress` row.
+  - `patient_profiles_update_therapist` RLS policy + `guard_patient_profiles_update()` (`BEFORE UPDATE`) lets authorized verified therapists update only `rehabilitation_notes` and `rehab_focus`, blocking edits to `user_id`, `date_of_birth`, `emergency_contact`, `referring_clinic`, and `created_at`.
+- **Strict Row-Level Security (`TO authenticated`)**:
+  - Enabled on all 6 new tables with zero `USING (true)` policies.
+- **Idempotent Starter Seed**:
+  - Seeds 7 published general educational demonstration exercises (one per category) with `video_url = null`, step-by-step `instructions`, and explicit safety `precautions`.
+
+---
+
+## 5. Verify the Phase 3 Migration
+
+Run the following verification queries in the **Supabase SQL Editor** after applying `002_phase3_schema_and_rls.sql`:
+
+### 5.1 Confirm all 6 tables, RLS status, and starter seed rows
+
+```sql
+select tablename, rowsecurity
+from pg_tables
+where schemaname = 'public'
+  and tablename in (
+    'exercises',
+    'exercise_bookmarks',
+    'patient_therapists',
+    'exercise_assignments',
+    'exercise_sessions',
+    'patient_progress'
+  )
+order by tablename;
+
+select category, title, difficulty, is_published, video_url
+from public.exercises
+order by category, title;
+```
+
+Expected: all 6 tables show `rowsecurity = true`, and `public.exercises` contains 7 published starter rows (one for each of the 7 categories) with `video_url` as `NULL`.
+
+### 5.2 Confirm triggers and RLS policies exist (no `USING (true)` policies)
+
+```sql
+select tgname, tgrelid::regclass as table_name
+from pg_trigger
+where not tgisinternal
+  and tgrelid::regclass::text in (
+    'public.exercises',
+    'public.exercise_assignments',
+    'public.exercise_sessions',
+    'public.patient_profiles'
+  )
+order by table_name, tgname;
+
+select schemaname, tablename, policyname, cmd, roles, qual, with_check
+from pg_policies
+where schemaname = 'public'
+  and tablename in (
+    'patient_profiles',
+    'exercises',
+    'exercise_bookmarks',
+    'patient_therapists',
+    'exercise_assignments',
+    'exercise_sessions',
+    'patient_progress'
+  )
+order by tablename, policyname;
+```
+
+### 5.3 Optional: Assign a patient to a verified therapist (`patient_therapists`)
+
+Only administrators (or the privileged Supabase SQL Editor) can manage `public.patient_therapists`:
+
+```sql
+-- Replace '<PATIENT_EMAIL>' and '<THERAPIST_EMAIL>' with actual account emails.
+insert into public.patient_therapists (patient_id, therapist_id, status)
+select p.id, t.id, 'active'
+from public.profiles p
+cross join public.profiles t
+where p.email = lower(trim('<PATIENT_EMAIL>'))
+  and p.role = 'patient'
+  and t.email = lower(trim('<THERAPIST_EMAIL>'))
+  and t.role = 'therapist'
+on conflict (patient_id, therapist_id) do update
+set status = 'active';
+```

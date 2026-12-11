@@ -1,26 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useOutletContext } from 'react-router-dom'
+import { Link, useOutletContext } from 'react-router-dom'
 import {
   AlertCircle,
+  ArrowRight,
   BadgeCheck,
-  Bell,
   Building2,
-  Calendar,
-  Check,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
   ClipboardList,
-  FileText,
   Loader2,
   Lock,
-  MapPin,
   Plus,
   RefreshCw,
   Search,
   ShieldAlert,
   Stethoscope,
   Users,
-  Video,
-  X,
 } from 'lucide-react'
+import { AppointmentsCard } from '../../components/rehab/AppointmentsCard'
+import { NotificationsCard } from '../../components/rehab/NotificationsCard'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -28,88 +27,13 @@ import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { StatCard } from '../../components/ui/StatCard'
 import { useAuth } from '../../context/AuthContext'
-import { REHAB_FOCUS_AREAS, VERIFICATION_STATUS } from '../../lib/constants'
+import { ROLES, ROUTES, VERIFICATION_STATUS } from '../../lib/constants'
+import {
+  getAssignedPatientsForTherapist,
+  getAssignmentsForTherapist,
+  updateAppointment,
+} from '../../services/patientManagementService'
 import { profileService } from '../../services/profileService'
-
-const INITIAL_CASELOAD = [
-  {
-    id: 'pat-101',
-    name: 'Jordan Alvarez',
-    phase: 'Week 5 • Outpatient',
-    focus: 'Post-Surgical Hand & Wrist',
-    adherence: 88,
-    nextReview: 'May 15, 2025',
-    status: 'On Track',
-  },
-  {
-    id: 'pat-102',
-    name: 'Maya Patel',
-    phase: 'Week 3 • Telehealth',
-    focus: 'Stroke & Neurological Recovery',
-    adherence: 76,
-    nextReview: 'May 16, 2025',
-    status: 'Needs Review',
-  },
-  {
-    id: 'pat-103',
-    name: 'Arthur Pendelton',
-    phase: 'Week 7 • Hybrid',
-    focus: 'Activities of Daily Living (ADL)',
-    adherence: 58,
-    nextReview: 'May 14, 2025',
-    status: 'Attention',
-  },
-  {
-    id: 'pat-104',
-    name: 'Clara Nguyen',
-    phase: 'Week 2 • Outpatient',
-    focus: 'Upper Extremity & Fine Motor',
-    adherence: 92,
-    nextReview: 'May 18, 2025',
-    status: 'On Track',
-  },
-  {
-    id: 'pat-105',
-    name: 'Devon Brooks',
-    phase: 'Week 4 • Telehealth',
-    focus: 'Workplace Ergonomics & Mobility',
-    adherence: 69,
-    nextReview: 'May 17, 2025',
-    status: 'Needs Review',
-  },
-]
-
-const INITIAL_DOC_QUEUE = [
-  {
-    id: 'doc-1',
-    patient: 'Arthur Pendelton',
-    docType: 'Weekly Progress Note (SOAP)',
-    dueLabel: 'Due Today • 5:00 PM',
-    reviewed: false,
-  },
-  {
-    id: 'doc-2',
-    patient: 'Maya Patel',
-    docType: 'ADL Re-evaluation Summary',
-    dueLabel: 'Due Tomorrow',
-    reviewed: false,
-  },
-  {
-    id: 'doc-3',
-    patient: 'Devon Brooks',
-    docType: 'Ergonomic Home Program Update',
-    dueLabel: 'Due May 16',
-    reviewed: false,
-  },
-]
-
-const STATUS_BADGE_TONES = {
-  'On Track': 'teal',
-  'Needs Review': 'amber',
-  Attention: 'rose',
-}
-
-const STATUS_FILTERS = ['All', 'On Track', 'Needs Review', 'Attention']
 
 const VERIFICATION_META = {
   [VERIFICATION_STATUS.VERIFIED]: {
@@ -118,7 +42,7 @@ const VERIFICATION_META = {
     bannerClass: 'border-emerald-200 bg-emerald-50/70 text-emerald-950',
     title: 'OT License Verified',
     description:
-      'Your credentials are approved. Full clinical appointments, patient schedule, and workspace tools are active.',
+      'Your credentials are approved. Full clinical appointments, assigned patient caseload, and exercise prescriptions are active.',
   },
   [VERIFICATION_STATUS.NEEDS_INFO]: {
     label: 'Needs Info',
@@ -146,24 +70,39 @@ const VERIFICATION_META = {
   },
 }
 
-const APPOINTMENT_STATUS_TONE = {
-  scheduled: 'teal',
-  rescheduled: 'amber',
-  completed: 'emerald',
-  cancelled: 'rose',
+const ASSIGNMENT_STATUS_TONES = {
+  Assigned: 'blue',
+  'In Progress': 'teal',
+  Completed: 'emerald',
+  Missed: 'amber',
+  Cancelled: 'slate',
 }
 
-function formatDateTime(dateString) {
+function isSameLocalDay(dateString, referenceDate = new Date()) {
+  if (!dateString) return false
+  const dt = new Date(dateString)
+  if (Number.isNaN(dt.getTime())) return false
+  return (
+    dt.getFullYear() === referenceDate.getFullYear() &&
+    dt.getMonth() === referenceDate.getMonth() &&
+    dt.getDate() === referenceDate.getDate()
+  )
+}
+
+function formatShortDate(dateString) {
   if (!dateString) return 'Date TBD'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
+  const dt = /^\d{4}-\d{2}-\d{2}$/.test(dateString)
+    ? (() => {
+        const [y, m, d] = dateString.split('-').map(Number)
+        return new Date(y, m - 1, d)
+      })()
+    : new Date(dateString)
+  if (Number.isNaN(dt.getTime())) return dateString
   return new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
     month: 'short',
     day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
+    year: 'numeric',
+  }).format(dt)
 }
 
 export function TherapistDashboard() {
@@ -177,25 +116,18 @@ export function TherapistDashboard() {
   } = useAuth()
   const outletContext = useOutletContext()
 
-  const [caseload, setCaseload] = useState(INITIAL_CASELOAD)
   const [localSearchQuery, setLocalSearchQuery] = useState('')
   const searchQuery = outletContext?.caseloadQuery ?? localSearchQuery
   const setSearchQuery = outletContext?.setCaseloadQuery ?? setLocalSearchQuery
-  const [statusFilter, setStatusFilter] = useState('All')
-  const [selectedPatientId, setSelectedPatientId] = useState('pat-101')
-  const [docQueue, setDocQueue] = useState(INITIAL_DOC_QUEUE)
-  const [showPlanModal, setShowPlanModal] = useState(false)
-  const [planForm, setPlanForm] = useState({
-    patientName: '',
-    focus: REHAB_FOCUS_AREAS[0],
-    frequency: '4x / week home program',
-  })
 
+  const [assignedPatients, setAssignedPatients] = useState([])
+  const [assignments, setAssignments] = useState([])
   const [appointments, setAppointments] = useState([])
   const [notifications, setNotifications] = useState([])
   const [dataLoading, setDataLoading] = useState(false)
   const [fetchError, setFetchError] = useState('')
   const [markingReadId, setMarkingReadId] = useState(null)
+  const [updatingAppointmentId, setUpdatingAppointmentId] = useState(null)
 
   const resolvedStatus = verificationStatus || VERIFICATION_STATUS.PENDING
   const isVerified = !isConfigured || resolvedStatus === VERIFICATION_STATUS.VERIFIED
@@ -210,6 +142,8 @@ export function TherapistDashboard() {
 
   const loadDashboardData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
+      setAssignedPatients([])
+      setAssignments([])
       setAppointments([])
       setNotifications([])
       return
@@ -219,13 +153,27 @@ export function TherapistDashboard() {
     setFetchError('')
     try {
       const notifPromise = profileService.getNotificationsForUser(user.id)
-      const apptPromise = isVerified
-        ? profileService.getAppointmentsForUser({ userId: user.id, role })
-        : Promise.resolve([])
 
-      const [notifs, appts] = await Promise.all([notifPromise, apptPromise])
-      setNotifications(notifs)
-      setAppointments(appts)
+      if (!isVerified) {
+        const notifs = await notifPromise
+        setNotifications(notifs)
+        setAssignedPatients([])
+        setAssignments([])
+        setAppointments([])
+        return
+      }
+
+      const [patientsData, assignmentsData, apptsData, notifsData] = await Promise.all([
+        getAssignedPatientsForTherapist(user.id),
+        getAssignmentsForTherapist(user.id),
+        profileService.getAppointmentsForUser({ userId: user.id, role: role || ROLES.THERAPIST }),
+        notifPromise,
+      ])
+
+      setAssignedPatients(patientsData)
+      setAssignments(assignmentsData)
+      setAppointments(apptsData)
+      setNotifications(notifsData)
     } catch (err) {
       setFetchError(
         err?.message || 'Unable to load therapist workspace data from Supabase.'
@@ -239,69 +187,49 @@ export function TherapistDashboard() {
     loadDashboardData()
   }, [loadDashboardData])
 
-  const filteredCaseload = useMemo(() => {
+  const filteredPatients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    return caseload.filter((patient) => {
-      const matchesStatus =
-        statusFilter === 'All' || patient.status === statusFilter
-      const matchesQuery =
-        !q ||
-        patient.name.toLowerCase().includes(q) ||
-        patient.focus.toLowerCase().includes(q)
-      return matchesStatus && matchesQuery
+    if (!q) return assignedPatients
+    return assignedPatients.filter((patient) => {
+      const haystack = [
+        patient.full_name,
+        patient.email,
+        patient.rehab_focus,
+        patient.referring_clinic,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(q)
     })
-  }, [caseload, searchQuery, statusFilter])
+  }, [assignedPatients, searchQuery])
 
-  const pendingDocsCount = useMemo(
-    () => docQueue.filter((item) => !item.reviewed).length,
-    [docQueue]
-  )
+  const kpis = useMemo(() => {
+    const activeAssignments = assignments.filter(
+      (item) => item.status === 'Assigned' || item.status === 'In Progress'
+    ).length
+    const completedExercises = assignments.filter(
+      (item) => item.status === 'Completed'
+    ).length
+    const todayAppointments = appointments.filter(
+      (item) =>
+        (item.status === 'scheduled' || item.status === 'rescheduled') &&
+        isSameLocalDay(item.appointment_date)
+    ).length
+    const pendingReviews = assignments.filter(
+      (item) => item.status === 'In Progress' || item.status === 'Missed'
+    ).length
 
-  const plansPendingReviewCount = useMemo(
-    () => caseload.filter((item) => item.status !== 'On Track').length,
-    [caseload]
-  )
-
-  const selectedPatient = useMemo(
-    () => caseload.find((item) => item.id === selectedPatientId) || caseload[0],
-    [caseload, selectedPatientId]
-  )
-
-  const unreadNotificationsCount = useMemo(
-    () => notifications.filter((item) => !item.is_read).length,
-    [notifications]
-  )
-
-  function toggleDocReviewed(id) {
-    setDocQueue((prev) =>
-      prev.map((doc) =>
-        doc.id === id ? { ...doc, reviewed: !doc.reviewed } : doc
-      )
-    )
-  }
-
-  function handleCreatePreviewPlan(e) {
-    e.preventDefault()
-    if (!planForm.patientName.trim()) return
-
-    const newEntry = {
-      id: `pat-${Date.now()}`,
-      name: planForm.patientName.trim(),
-      phase: `Week 1 • ${planForm.frequency}`,
-      focus: planForm.focus,
-      adherence: 100,
-      nextReview: 'Next Week',
-      status: 'Needs Review',
+    return {
+      assignedPatientsCount: assignedPatients.length,
+      activeAssignments,
+      completedExercises,
+      todayAppointments,
+      pendingReviews,
     }
-    setCaseload((prev) => [newEntry, ...prev])
-    setSelectedPatientId(newEntry.id)
-    setPlanForm({
-      patientName: '',
-      focus: REHAB_FOCUS_AREAS[0],
-      frequency: '4x / week home program',
-    })
-    setShowPlanModal(false)
-  }
+  }, [assignedPatients.length, assignments, appointments])
+
+  const recentAssignments = useMemo(() => assignments.slice(0, 8), [assignments])
 
   async function handleMarkAsRead(notificationId) {
     if (!notificationId || markingReadId) return
@@ -316,6 +244,22 @@ export function TherapistDashboard() {
       setFetchError(err?.message || 'Unable to mark notification as read.')
     } finally {
       setMarkingReadId(null)
+    }
+  }
+
+  async function handleUpdateAppointmentStatus(appointmentId, nextStatus) {
+    if (!appointmentId || updatingAppointmentId) return
+    setUpdatingAppointmentId(appointmentId)
+    setFetchError('')
+    try {
+      const updated = await updateAppointment(appointmentId, { status: nextStatus })
+      setAppointments((prev) =>
+        prev.map((item) => (item.id === appointmentId ? { ...item, ...updated } : item))
+      )
+    } catch (err) {
+      setFetchError(err?.message || 'Unable to update appointment status.')
+    } finally {
+      setUpdatingAppointmentId(null)
     }
   }
 
@@ -336,18 +280,39 @@ export function TherapistDashboard() {
               )}
               {verificationMeta.label}
             </Badge>
-            {isVerified && (
-              <Button variant="primary" onClick={() => setShowPlanModal(true)}>
-                <Plus className="h-4 w-4" />
-                New Care Plan (Preview)
-              </Button>
+            {isVerified && isConfigured && (
+              <>
+                <Link to={ROUTES.THERAPIST_PLANS}>
+                  <Button variant="primary" size="md">
+                    <Plus className="h-4 w-4" />
+                    Assign Exercise
+                  </Button>
+                </Link>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onClick={loadDashboardData}
+                  disabled={dataLoading}
+                >
+                  <RefreshCw className={`h-4 w-4 ${dataLoading ? 'animate-spin' : ''}`} />
+                  Refresh
+                </Button>
+              </>
             )}
           </div>
         }
       />
 
+      {!isConfigured && (
+        <IntegrationBanner
+          mode="supabase"
+          title="Supabase Configuration Pending — Preview Mode"
+          description="Connect VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in .env to load your verified therapist caseload, exercise assignments, appointments, and notifications."
+        />
+      )}
+
       {/* Clinical Verification Status Gate Banner */}
-      {!isVerified && (
+      {isConfigured && !isVerified && (
         <div
           role="status"
           className={`flex items-start gap-3.5 rounded-2xl border px-5 py-4 ${verificationMeta.bannerClass}`}
@@ -454,75 +419,18 @@ export function TherapistDashboard() {
           </CardBody>
         </Card>
 
-        <Card className="lg:col-span-5">
-          <CardHeader
+        <div className="lg:col-span-5">
+          <NotificationsCard
+            notifications={notifications}
+            loading={dataLoading}
+            onMarkAsRead={handleMarkAsRead}
+            markingReadId={markingReadId}
+            onRefresh={isConfigured ? loadDashboardData : undefined}
             title="Clinician Notifications"
             subtitle="Credential updates and care alerts"
-            action={
-              <Badge tone={unreadNotificationsCount > 0 ? 'blue' : 'slate'}>
-                <Bell className="h-3 w-3" />
-                {unreadNotificationsCount} Unread
-              </Badge>
-            }
+            emptyMessage="No notifications yet"
           />
-          <CardBody className="space-y-3">
-            {dataLoading ? (
-              <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-500">
-                <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
-                Loading notifications...
-              </div>
-            ) : notifications.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center">
-                <Bell className="mx-auto h-6 w-6 text-slate-300" />
-                <p className="mt-2 text-sm font-medium text-slate-700">No notifications yet</p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  License verification updates and appointment notices will appear here.
-                </p>
-              </div>
-            ) : (
-              <div className="max-h-[260px] space-y-2.5 overflow-y-auto pr-1">
-                {notifications.map((item) => (
-                  <div
-                    key={item.id}
-                    className={`rounded-xl border p-3.5 transition-colors ${
-                      item.is_read
-                        ? 'border-slate-200/80 bg-white'
-                        : 'border-sky-200 bg-sky-50/50'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-sm font-semibold text-slate-900">{item.title}</p>
-                      <Badge tone={item.is_read ? 'slate' : 'blue'}>
-                        {item.is_read ? 'Read' : 'New'}
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600">{item.message}</p>
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] text-slate-400">
-                        {formatDateTime(item.created_at)}
-                      </span>
-                      {!item.is_read && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={markingReadId === item.id}
-                          onClick={() => handleMarkAsRead(item.id)}
-                        >
-                          {markingReadId === item.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <Check className="h-3 w-3" />
-                          )}
-                          Mark Read
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </CardBody>
-        </Card>
+        </div>
       </div>
 
       {!isVerified ? (
@@ -536,401 +444,240 @@ export function TherapistDashboard() {
             </h3>
             <p className="mt-1.5 max-w-lg text-sm text-slate-600">
               For patient safety and clinical governance, Supabase Row-Level Security restricts
-              appointment and patient profile access until an Admin sets your therapist profile
-              to <code className="font-mono font-semibold">verified</code>.
+              appointment, exercise assignment, and patient profile access until an Admin sets your
+              therapist profile to <code className="font-mono font-semibold">verified</code>.
             </p>
           </CardBody>
         </Card>
       ) : (
         <>
-          {showPlanModal && (
-            <Card className="border-sky-200 bg-sky-50/40">
-              <CardHeader
-                title="Draft New OT Care Plan (Phase 1 UI Preview)"
-                subtitle="Creates a local preview caseload entry. Phase 3 will connect full patient exercise assignments to Supabase."
-                action={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowPlanModal(false)}
-                    aria-label="Close care plan draft panel"
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                }
-              />
-              <CardBody>
-                <form
-                  onSubmit={handleCreatePreviewPlan}
-                  className="grid grid-cols-1 gap-4 md:grid-cols-4 md:items-end"
-                >
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                      Patient Name
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={planForm.patientName}
-                      onChange={(e) =>
-                        setPlanForm((prev) => ({ ...prev, patientName: e.target.value }))
-                      }
-                      placeholder="e.g. Samuel Kim"
-                      className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                      Rehabilitation Focus
-                    </label>
-                    <select
-                      value={planForm.focus}
-                      onChange={(e) =>
-                        setPlanForm((prev) => ({ ...prev, focus: e.target.value }))
-                      }
-                      className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                    >
-                      {REHAB_FOCUS_AREAS.map((area) => (
-                        <option key={area} value={area}>
-                          {area}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-slate-700">
-                      Weekly Cadence
-                    </label>
-                    <select
-                      value={planForm.frequency}
-                      onChange={(e) =>
-                        setPlanForm((prev) => ({ ...prev, frequency: e.target.value }))
-                      }
-                      className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                    >
-                      <option value="3x / week home program">3x / week home program</option>
-                      <option value="4x / week home program">4x / week home program</option>
-                      <option value="5x / week daily ADL">5x / week daily ADL</option>
-                    </select>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button type="submit" variant="primary" className="w-full">
-                      Add Preview Plan
-                    </Button>
-                  </div>
-                </form>
-              </CardBody>
-            </Card>
-          )}
-
-          <IntegrationBanner
-            mode="supabase"
-            title="Verified Therapist Workspace — Live Appointments & Notifications"
-            description="Your therapist credentials, appointments, and notifications are connected to Supabase. Patient caseload exercise assignments and SOAP documentation queues remain Phase 1 UI previews until Phase 3 clinical tables are added."
-          />
-
+          {/* KPI Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
-              label="Active Caseload (Preview)"
-              value={caseload.length}
-              helper="Phase 3 connects full assignments"
+              label="Assigned Patients"
+              value={dataLoading ? '...' : kpis.assignedPatientsCount}
+              helper="Active care relationships"
               icon={Users}
               accent="blue"
-              badge={<Badge tone="teal">UI Preview</Badge>}
             />
             <StatCard
-              label="Assigned Appointments"
-              value={dataLoading ? '...' : appointments.length}
-              helper="Live from Supabase appointments"
-              icon={Calendar}
+              label="Active Assignments"
+              value={dataLoading ? '...' : kpis.activeAssignments}
+              helper="Assigned or in progress"
+              icon={ClipboardList}
               accent="teal"
             />
             <StatCard
-              label="Plans Pending Review (Preview)"
-              value={plansPendingReviewCount}
-              helper="Phase 1 UI caseload flag count"
-              icon={ClipboardList}
-              accent="amber"
+              label="Completed Exercises"
+              value={dataLoading ? '...' : kpis.completedExercises}
+              helper="Completed prescribed tasks"
+              icon={CheckCircle2}
+              accent="emerald"
             />
             <StatCard
-              label="Documentation Due (Preview)"
-              value={pendingDocsCount}
-              helper="Phase 1 SOAP queue preview"
-              icon={FileText}
-              accent="emerald"
+              label="Today's Appointments"
+              value={dataLoading ? '...' : kpis.todayAppointments}
+              helper={`${kpis.pendingReviews} assignment${
+                kpis.pendingReviews === 1 ? '' : 's'
+              } pending review`}
+              icon={CalendarClock}
+              accent="amber"
             />
           </div>
 
+          {/* Assigned Patients Quick List & Appointments */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            {/* Live Clinical Schedule from Supabase */}
             <Card className="lg:col-span-7">
               <CardHeader
-                title="Scheduled Appointments (Supabase)"
-                subtitle="Telehealth and in-clinic visits assigned to your clinician account"
+                title="Assigned Patients"
+                subtitle="Active patients assigned to your clinical caseload via Supabase"
                 action={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={loadDashboardData}
-                    disabled={dataLoading}
-                    aria-label="Refresh appointments"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${dataLoading ? 'animate-spin' : ''}`} />
-                  </Button>
+                  <Link to={ROUTES.THERAPIST_PATIENTS}>
+                    <Button variant="secondary" size="sm">
+                      View All Patients
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </Link>
                 }
               />
-              <CardBody>
+              <CardBody className="space-y-4">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Filter assigned patients by name or rehab focus..."
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                  />
+                </div>
+
                 {dataLoading ? (
                   <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
                     <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
-                    Loading your scheduled appointments...
+                    Loading assigned patients...
                   </div>
-                ) : appointments.length === 0 ? (
+                ) : filteredPatients.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-200 px-4 py-10 text-center">
-                    <Calendar className="mx-auto h-6 w-6 text-slate-300" />
+                    <Users className="mx-auto h-6 w-6 text-slate-300" />
                     <p className="mt-2 text-sm font-medium text-slate-700">
-                      No appointments scheduled yet
+                      {assignedPatients.length === 0
+                        ? 'No patients assigned yet'
+                        : 'No patients match your search'}
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
-                      Appointments assigned to you in Supabase will appear here with patient names and session modes.
+                      {assignedPatients.length === 0
+                        ? 'An administrator can assign registered patients to your caseload from the Admin Console.'
+                        : 'Try clearing the caseload search filter.'}
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {appointments.map((slot) => {
-                      const isTelehealth = slot.session_mode === 'telehealth'
-                      return (
-                        <div
-                          key={slot.id}
-                          className="flex flex-col gap-3 rounded-xl border border-slate-200/80 p-4 sm:flex-row sm:items-center sm:justify-between"
-                        >
-                          <div className="flex items-start gap-3.5">
-                            <div className="shrink-0 rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-bold text-sky-700 tabular-nums">
-                              {formatDateTime(slot.appointment_date)}
-                            </div>
-                            <div>
-                              <p className="text-sm font-semibold text-slate-900">
-                                {slot.patient_name || 'Assigned Patient'}
-                              </p>
-                              <p className="text-xs text-slate-600">
-                                {slot.notes || 'Occupational therapy consultation'}
-                              </p>
-                            </div>
-                          </div>
+                  <div className="space-y-2.5">
+                    {filteredPatients.slice(0, 6).map((patient) => (
+                      <Link
+                        key={patient.id}
+                        to={`/therapist/patients/${patient.patient_id}`}
+                        className="flex flex-col gap-2 rounded-xl border border-slate-200/80 p-3.5 transition-colors hover:border-sky-300 hover:bg-sky-50/40 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
-                            <Badge tone={isTelehealth ? 'teal' : 'blue'}>
-                              {isTelehealth ? (
-                                <Video className="h-3 w-3" />
-                              ) : (
-                                <MapPin className="h-3 w-3" />
-                              )}
-                              {isTelehealth ? 'Telehealth' : 'In-Clinic'}
-                            </Badge>
-                            <Badge tone={APPOINTMENT_STATUS_TONE[slot.status] || 'slate'}>
-                              {slot.status}
-                            </Badge>
+                            <p className="text-sm font-semibold text-slate-900">
+                              {patient.full_name}
+                            </p>
+                            <Badge tone="teal">{patient.status}</Badge>
                           </div>
+                          <p className="text-xs text-slate-600">
+                            {patient.rehab_focus || 'Rehabilitation focus not specified'}
+                          </p>
+                          {patient.email && (
+                            <p className="text-[11px] text-slate-400">{patient.email}</p>
+                          )}
                         </div>
-                      )
-                    })}
+
+                        <div className="flex shrink-0 items-center gap-2 text-xs font-semibold text-sky-700">
+                          <span>Open Chart</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </div>
+                      </Link>
+                    ))}
                   </div>
                 )}
               </CardBody>
             </Card>
 
-            {/* Clinical Documentation Queue (Phase 1 UI Preview) */}
-            <Card className="lg:col-span-5">
-              <CardHeader
-                title="Clinical Documentation Queue"
-                subtitle="Phase 1 UI preview — Phase 3 will connect patient exercise & SOAP tables."
-                action={<Badge tone="amber">{pendingDocsCount} Due (Preview)</Badge>}
+            <div className="lg:col-span-5">
+              <AppointmentsCard
+                appointments={appointments}
+                loading={dataLoading}
+                role={ROLES.THERAPIST}
+                onRefresh={isConfigured ? loadDashboardData : undefined}
+                onUpdateStatus={handleUpdateAppointmentStatus}
+                updatingId={updatingAppointmentId}
+                title="Scheduled Appointments"
+                subtitle="Telehealth and in-clinic visits with assigned patients"
+                emptyMessage="No appointments scheduled yet."
+                action={
+                  <Link to={ROUTES.THERAPIST_SCHEDULE}>
+                    <Button variant="secondary" size="sm">
+                      Schedule
+                    </Button>
+                  </Link>
+                }
               />
-              <CardBody className="space-y-3">
-                {docQueue.map((doc) => (
-                  <div
-                    key={doc.id}
-                    className={`rounded-xl border p-4 transition-colors ${
-                      doc.reviewed
-                        ? 'border-emerald-200 bg-emerald-50/40'
-                        : 'border-slate-200/80 bg-white'
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">{doc.patient}</p>
-                        <p className="text-xs text-slate-600">{doc.docType}</p>
-                        <p className="mt-1 text-xs text-slate-500">{doc.dueLabel}</p>
-                      </div>
-                      <Badge tone={doc.reviewed ? 'emerald' : 'amber'}>
-                        {doc.reviewed ? 'Reviewed (Preview)' : 'Pending'}
-                      </Badge>
-                    </div>
-                    <div className="mt-3">
-                      <Button
-                        variant={doc.reviewed ? 'secondary' : 'soft'}
-                        size="sm"
-                        onClick={() => toggleDocReviewed(doc.id)}
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        {doc.reviewed ? 'Reopen Note' : 'Mark Reviewed'}
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </CardBody>
-            </Card>
+            </div>
           </div>
 
-          {/* Patient Caseload Table / Cards (Phase 1 UI Preview) */}
+          {/* Recent Assignments & Completions */}
           <Card>
             <CardHeader
-              title="Patient Caseload (Phase 1 UI Preview)"
-              subtitle="Phase 1 clinical workspace preview — Phase 3 will connect full patient exercise assignments and care plans."
+              title="Recent Exercise Assignments & Completions"
+              subtitle="Live prescribed exercise status and patient completion progress"
               action={
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone="slate">Phase 1 UI Preview</Badge>
-                  {selectedPatient && (
-                    <Badge tone="blue">Selected: {selectedPatient.name}</Badge>
-                  )}
-                </div>
+                <Link to={ROUTES.THERAPIST_PLANS}>
+                  <Button variant="secondary" size="sm">
+                    <ClipboardCheck className="h-3.5 w-3.5" />
+                    Manage Care Plans
+                  </Button>
+                </Link>
               }
             />
-            <CardBody className="space-y-4">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div className="relative w-full md:max-w-sm">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search patient or rehab focus..."
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-                  />
+            <CardBody>
+              {dataLoading ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                  Loading recent assignments...
                 </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {STATUS_FILTERS.map((status) => {
-                    const active = statusFilter === status
-                    return (
-                      <button
-                        key={status}
-                        type="button"
-                        onClick={() => setStatusFilter(status)}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                          active
-                            ? 'bg-sky-600 text-white'
-                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-                        }`}
-                      >
-                        {status}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              {filteredCaseload.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-sm text-slate-500">
-                  No patients match your current search or status filter.
+              ) : recentAssignments.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 px-4 py-10 text-center">
+                  <ClipboardList className="mx-auto h-6 w-6 text-slate-300" />
+                  <p className="mt-2 text-sm font-medium text-slate-700">
+                    No exercise assignments created yet
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Browse the 7-category Exercise Library in Care Plans to prescribe exercises to
+                    your assigned patients.
+                  </p>
+                  <Link to={ROUTES.THERAPIST_PLANS} className="mt-4 inline-block">
+                    <Button variant="primary" size="sm">
+                      Open Exercise Library
+                    </Button>
+                  </Link>
                 </div>
               ) : (
-                <>
-                  {/* Desktop Table */}
-                  <div className="hidden overflow-x-auto md:block">
-                    <table className="w-full border-collapse text-left text-sm">
-                      <thead>
-                        <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                          <th className="py-3 pr-4">Patient</th>
-                          <th className="py-3 px-4">Rehab Focus</th>
-                          <th className="py-3 px-4">Adherence</th>
-                          <th className="py-3 px-4">Next Review</th>
-                          <th className="py-3 px-4">Status</th>
-                          <th className="py-3 pl-4 text-right">Action</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {filteredCaseload.map((patient) => {
-                          const isSelected = patient.id === selectedPatientId
-                          return (
-                            <tr
-                              key={patient.id}
-                              className={`transition-colors ${
-                                isSelected ? 'bg-sky-50/60' : 'hover:bg-slate-50/70'
-                              }`}
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        <th className="py-3 pr-4">Patient</th>
+                        <th className="py-3 px-4">Exercise</th>
+                        <th className="py-3 px-4">Target</th>
+                        <th className="py-3 px-4">Scheduled</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 pl-4 text-right">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {recentAssignments.map((item) => (
+                        <tr key={item.id} className="hover:bg-slate-50/70">
+                          <td className="py-3 pr-4 font-semibold text-slate-900">
+                            <Link
+                              to={`/therapist/patients/${item.patient_id}`}
+                              className="hover:text-sky-700 hover:underline"
                             >
-                              <td className="py-3.5 pr-4">
-                                <p className="font-semibold text-slate-900">{patient.name}</p>
-                                <p className="text-xs text-slate-500">{patient.phase}</p>
-                              </td>
-                              <td className="py-3.5 px-4 text-slate-700">{patient.focus}</td>
-                              <td className="py-3.5 px-4">
-                                <div className="flex items-center gap-2.5">
-                                  <div className="h-2 w-20 overflow-hidden rounded-full bg-slate-100">
-                                    <div
-                                      className={`h-full rounded-full ${
-                                        patient.adherence >= 80
-                                          ? 'bg-teal-600'
-                                          : patient.adherence >= 65
-                                            ? 'bg-amber-500'
-                                            : 'bg-rose-500'
-                                      }`}
-                                      style={{ width: `${patient.adherence}%` }}
-                                    />
-                                  </div>
-                                  <span className="text-xs font-semibold text-slate-700 tabular-nums">
-                                    {patient.adherence}%
-                                  </span>
-                                </div>
-                              </td>
-                              <td className="py-3.5 px-4 text-xs font-medium text-slate-600">
-                                {patient.nextReview}
-                              </td>
-                              <td className="py-3.5 px-4">
-                                <Badge tone={STATUS_BADGE_TONES[patient.status] || 'slate'}>
-                                  {patient.status}
-                                </Badge>
-                              </td>
-                              <td className="py-3.5 pl-4 text-right">
-                                <Button
-                                  variant={isSelected ? 'soft' : 'secondary'}
-                                  size="sm"
-                                  onClick={() => setSelectedPatientId(patient.id)}
-                                >
-                                  {isSelected ? 'Selected' : 'Inspect'}
-                                </Button>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* Mobile Card List */}
-                  <div className="space-y-3 md:hidden">
-                    {filteredCaseload.map((patient) => (
-                      <div
-                        key={patient.id}
-                        className="space-y-2.5 rounded-xl border border-slate-200/80 p-4"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="text-sm font-semibold text-slate-900">{patient.name}</p>
-                            <p className="text-xs text-slate-500">{patient.phase}</p>
-                          </div>
-                          <Badge tone={STATUS_BADGE_TONES[patient.status] || 'slate'}>
-                            {patient.status}
-                          </Badge>
-                        </div>
-                        <p className="text-xs font-medium text-slate-700">{patient.focus}</p>
-                        <div className="flex items-center justify-between text-xs text-slate-500">
-                          <span>Adherence: {patient.adherence}%</span>
-                          <span>Review: {patient.nextReview}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </>
+                              {item.patient_name || 'Assigned Patient'}
+                            </Link>
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-slate-800">
+                              {item.exercise?.title || 'Rehab Exercise'}
+                            </p>
+                            {item.exercise?.category && (
+                              <p className="text-xs text-slate-500">{item.exercise.category}</p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600 tabular-nums">
+                            {item.target_repetitions} reps • {item.target_duration} min
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600">
+                            {formatShortDate(item.scheduled_date)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <Badge tone={ASSIGNMENT_STATUS_TONES[item.status] || 'slate'}>
+                              {item.status}
+                            </Badge>
+                          </td>
+                          <td className="py-3 pl-4 text-right">
+                            <Link to={`/therapist/patients/${item.patient_id}`}>
+                              <Button variant="secondary" size="sm">
+                                Review
+                              </Button>
+                            </Link>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </CardBody>
           </Card>
