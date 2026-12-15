@@ -23,9 +23,14 @@ import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { useAuth } from '../../context/AuthContext'
 import { ROUTES, THERAPIST_SPECIALTIES } from '../../lib/constants'
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const PHONE_REGEX = /^[+\d()\s.-]{7,20}$/
+import {
+  formatAuthError,
+  isValidEmail,
+  isValidPhone,
+  validateExperienceYears,
+  validatePassword,
+} from './authUtils'
+import { useRedirectAuthenticatedUser } from './useRedirectAuthenticatedUser'
 
 const INITIAL_FORM = {
   fullName: '',
@@ -52,6 +57,8 @@ export function TherapistRegisterPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+
+  useRedirectAuthenticatedUser({ disabled: submitting })
 
   const specialtyOptions = [
     { value: '', label: 'Select clinical OT specialty' },
@@ -82,14 +89,14 @@ export function TherapistRegisterPage() {
 
     if (!form.email.trim()) {
       nextErrors.email = 'Work email address is required.'
-    } else if (!EMAIL_REGEX.test(form.email.trim())) {
+    } else if (!isValidEmail(form.email)) {
       nextErrors.email = 'Enter a valid work email address.'
     }
 
     if (!form.phone.trim()) {
       nextErrors.phone = 'Contact phone number is required.'
-    } else if (!PHONE_REGEX.test(form.phone.trim())) {
-      nextErrors.phone = 'Enter a valid phone number.'
+    } else if (!isValidPhone(form.phone)) {
+      nextErrors.phone = 'Enter a valid phone number (7–15 digits).'
     }
 
     if (!form.qualification.trim() || form.qualification.trim().length < 2) {
@@ -108,23 +115,21 @@ export function TherapistRegisterPage() {
       nextErrors.specialization = 'Please select your primary clinical specialty.'
     }
 
-    if (form.experienceYears === '') {
-      nextErrors.experienceYears = 'Years of experience is required.'
-    } else {
-      const years = Number(form.experienceYears)
-      if (!Number.isFinite(years) || years < 0 || years > 70) {
-        nextErrors.experienceYears = 'Enter a valid number between 0 and 70.'
-      }
+    const experienceError = validateExperienceYears(form.experienceYears)
+    if (experienceError) {
+      nextErrors.experienceYears = experienceError
     }
 
     if (!form.clinicName.trim()) {
       nextErrors.clinicName = 'Clinic or practice name is required.'
     }
 
-    if (!form.password) {
-      nextErrors.password = 'Password is required.'
-    } else if (form.password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.'
+    const passwordError = validatePassword(form.password, {
+      minLength: 8,
+      requiredMessage: 'Password is required.',
+    })
+    if (passwordError) {
+      nextErrors.password = passwordError
     }
 
     if (!form.confirmPassword) {
@@ -161,7 +166,7 @@ export function TherapistRegisterPage() {
         licenseNumber: form.licenseNumber.trim(),
         licensingState: form.licensingState.trim(),
         specialization: form.specialization,
-        experienceYears: Number(form.experienceYears),
+        experienceYears: Number.parseInt(form.experienceYears.trim(), 10),
         clinicName: form.clinicName.trim(),
         password: form.password,
       })
@@ -171,13 +176,17 @@ export function TherapistRegisterPage() {
         return
       }
 
+      const isObfuscatedExisting =
+        Array.isArray(data?.user?.identities) && data.user.identities.length === 0
       setSubmitNotice(
-        'Therapist registration submitted with verification_status: pending. Confirm your email if prompted, then sign in while an Admin reviews and approves your OT license.'
+        isObfuscatedExisting
+          ? 'If this work email is not already registered and confirmed, a confirmation link has been sent to your inbox. You can also sign in or reset your password if you already have an account.'
+          : 'Therapist registration submitted with verification_status: pending. Confirm your email if prompted, then sign in while an Admin reviews and approves your OT license.'
       )
       setForm(INITIAL_FORM)
     } catch (err) {
       setSubmitError(
-        err?.message || 'Unable to submit therapist registration. Please try again.'
+        formatAuthError(err, 'Unable to submit therapist registration. Please try again.')
       )
     } finally {
       setSubmitting(false)
@@ -331,6 +340,8 @@ export function TherapistRegisterPage() {
             type="number"
             min="0"
             max="70"
+            step="1"
+            inputMode="numeric"
             label="Years of Experience"
             placeholder="6"
             icon={Briefcase}

@@ -6,6 +6,17 @@ function getRedirectUrl(routePath) {
   return `${window.location.origin}${routePath}`
 }
 
+function normalizeEmail(email) {
+  return typeof email === 'string' ? email.trim().toLowerCase() : ''
+}
+
+function parseExperienceYears(rawValue) {
+  const parsed =
+    typeof rawValue === 'number' ? rawValue : Number(String(rawValue ?? '').trim())
+  if (!Number.isInteger(parsed)) return 0
+  return Math.min(70, Math.max(0, parsed))
+}
+
 function formatEmergencyContact(payload) {
   if (payload.emergencyContact?.trim()) {
     return payload.emergencyContact.trim()
@@ -49,7 +60,7 @@ export const authService = {
   async signIn({ email, password }) {
     const client = requireSupabase()
     const { data, error } = await client.auth.signInWithPassword({
-      email,
+      email: normalizeEmail(email),
       password,
     })
     if (error) throw error
@@ -59,7 +70,7 @@ export const authService = {
   async signUpPatient(payload) {
     const client = requireSupabase()
     const { data, error } = await client.auth.signUp({
-      email: payload.email,
+      email: normalizeEmail(payload.email),
       password: payload.password,
       options: {
         emailRedirectTo: getRedirectUrl(ROUTES.LOGIN),
@@ -82,7 +93,7 @@ export const authService = {
   async signUpTherapist(payload) {
     const client = requireSupabase()
     const { data, error } = await client.auth.signUp({
-      email: payload.email,
+      email: normalizeEmail(payload.email),
       password: payload.password,
       options: {
         emailRedirectTo: getRedirectUrl(ROUTES.LOGIN),
@@ -92,7 +103,9 @@ export const authService = {
           phone: payload.phone?.trim() || null,
           qualification: payload.qualification?.trim() || '',
           specialization: (payload.specialization ?? payload.specialty ?? '').trim(),
-          experience_years: Number(payload.experienceYears ?? payload.yearsExperience) || 0,
+          experience_years: parseExperienceYears(
+            payload.experienceYears ?? payload.yearsExperience
+          ),
           license_number: payload.licenseNumber?.trim() || null,
           licensing_state: payload.licensingState?.trim() || null,
           clinic_name: payload.clinicName?.trim() || null,
@@ -105,8 +118,25 @@ export const authService = {
 
   async resetPasswordForEmail(email) {
     const client = requireSupabase()
-    const { data, error } = await client.auth.resetPasswordForEmail(email, {
+    const { data, error } = await client.auth.resetPasswordForEmail(normalizeEmail(email), {
       redirectTo: getRedirectUrl(ROUTES.RESET_PASSWORD),
+    })
+    if (error) throw error
+    return data
+  },
+
+  async resendConfirmationEmail(email) {
+    const client = requireSupabase()
+    const normalizedEmail = normalizeEmail(email)
+    if (!normalizedEmail) {
+      throw new Error('Enter your email address to resend the confirmation link.')
+    }
+    const { data, error } = await client.auth.resend({
+      type: 'signup',
+      email: normalizedEmail,
+      options: {
+        emailRedirectTo: getRedirectUrl(ROUTES.LOGIN),
+      },
     })
     if (error) throw error
     return data
@@ -124,6 +154,13 @@ export const authService = {
   async signOut() {
     if (!supabase) return
     const { error } = await supabase.auth.signOut()
-    if (error) throw error
+    if (error) {
+      try {
+        await supabase.auth.signOut({ scope: 'local' })
+      } catch {
+        // Ignore local sign-out fallback error and throw original failure.
+      }
+      throw error
+    }
   },
 }

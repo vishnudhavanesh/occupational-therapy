@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertCircle, Loader2, ShieldAlert, X } from 'lucide-react'
 import { EXERCISE_CATEGORIES, EXERCISE_DIFFICULTIES } from '../../lib/constants'
 import { Button } from '../ui/Button'
@@ -40,6 +40,8 @@ export function ExerciseFormModal({
   const [form, setForm] = useState(() => buildInitialState(initialValues))
   const [localError, setLocalError] = useState('')
   const [internalSubmitting, setInternalSubmitting] = useState(false)
+  const closeButtonRef = useRef(null)
+  const previousFocusRef = useRef(null)
 
   useEffect(() => {
     if (isOpen) {
@@ -52,13 +54,26 @@ export function ExerciseFormModal({
 
   useEffect(() => {
     if (!isOpen) return undefined
+    previousFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const focusTimer = window.setTimeout(() => {
+      closeButtonRef.current?.focus()
+    }, 0)
+
     const handleKeyDown = (event) => {
       if (event.key === 'Escape' && !busy) {
         onClose?.()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.clearTimeout(focusTimer)
+      window.removeEventListener('keydown', handleKeyDown)
+      document.body.style.overflow = prevOverflow
+      previousFocusRef.current?.focus?.()
+    }
   }, [isOpen, busy, onClose])
 
   if (!isOpen) return null
@@ -158,11 +173,12 @@ export function ExerciseFormModal({
             </p>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={onClose}
             disabled={busy}
             aria-label="Close modal"
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 disabled:opacity-50"
           >
             <X className="h-5 w-5" />
           </button>
@@ -170,7 +186,10 @@ export function ExerciseFormModal({
 
         <form onSubmit={handleSubmit} className="space-y-4 p-6">
           {displayError && (
-            <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+            >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
               <span>{displayError}</span>
             </div>
@@ -256,10 +275,13 @@ export function ExerciseFormModal({
           />
 
           <div className="space-y-1.5 rounded-2xl border border-amber-200/80 bg-amber-50/50 p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-amber-900">
-              <ShieldAlert className="h-4 w-4 text-amber-700" />
+            <label
+              htmlFor="exercise-precautions"
+              className="flex items-center gap-2 text-xs font-semibold text-amber-900"
+            >
+              <ShieldAlert className="h-4 w-4 text-amber-700" aria-hidden="true" />
               Mandatory Safety Precautions *
-            </div>
+            </label>
             <InputField
               id="exercise-precautions"
               as="textarea"
@@ -278,7 +300,7 @@ export function ExerciseFormModal({
               placeholder="https://..."
               value={form.video_url}
               onChange={(e) => handleChange('video_url', e.target.value)}
-              helper="Leave blank to show a Demonstration Content Placeholder."
+              helper="Leave blank to show a Written Step-by-Step Guide (No Video Attached)."
             />
 
             <InputField

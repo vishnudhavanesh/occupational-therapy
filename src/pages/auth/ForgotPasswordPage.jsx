@@ -7,8 +7,8 @@ import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { useAuth } from '../../context/AuthContext'
 import { ROUTES } from '../../lib/constants'
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+import { formatAuthError, isValidEmail } from './authUtils'
+import { useRedirectAuthenticatedUser } from './useRedirectAuthenticatedUser'
 
 export function ForgotPasswordPage() {
   const { resetPasswordForEmail, isConfigured } = useAuth()
@@ -18,6 +18,8 @@ export function ForgotPasswordPage() {
   const [submitError, setSubmitError] = useState('')
   const [submitNotice, setSubmitNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
+
+  useRedirectAuthenticatedUser({ disabled: submitting })
 
   function handleEmailChange(event) {
     setEmail(event.target.value)
@@ -32,7 +34,7 @@ export function ForgotPasswordPage() {
       setEmailError('Email address is required.')
       return false
     }
-    if (!EMAIL_REGEX.test(trimmedEmail)) {
+    if (!isValidEmail(trimmedEmail)) {
       setEmailError('Enter a valid email address.')
       return false
     }
@@ -64,7 +66,10 @@ export function ForgotPasswordPage() {
       setEmail('')
     } catch (err) {
       setSubmitError(
-        err?.message || 'Unable to send password recovery email. Please try again.'
+        formatAuthError(
+          err,
+          'Unable to send password recovery email. Please try again.'
+        )
       )
     } finally {
       setSubmitting(false)

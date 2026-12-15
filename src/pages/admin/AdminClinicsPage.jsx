@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
-  AlertCircle,
   Building2,
-  CheckCircle2,
   Dumbbell,
   Eye,
   EyeOff,
@@ -10,10 +8,12 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react'
 import { ExerciseCard } from '../../components/rehab/ExerciseCard'
 import { ExerciseFormModal } from '../../components/rehab/ExerciseFormModal'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -28,6 +28,7 @@ import {
 } from '../../lib/constants'
 import {
   createExercise,
+  deleteExercise,
   listExercises,
   toggleExercisePublished,
   updateExercise,
@@ -47,6 +48,7 @@ export function AdminClinicsPage() {
   const [therapists, setTherapists] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [actionError, setActionError] = useState('')
   const [actionSuccess, setActionSuccess] = useState('')
 
   // Exercise library governance filters
@@ -60,6 +62,19 @@ export function AdminClinicsPage() {
   const [editingExercise, setEditingExercise] = useState(null)
   const [modalError, setModalError] = useState('')
   const [togglingId, setTogglingId] = useState(null)
+  const [deletingId, setDeletingId] = useState(null)
+  const [pendingDeleteExercise, setPendingDeleteExercise] = useState(null)
+
+  useEffect(() => {
+    if (!pendingDeleteExercise) return undefined
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !deletingId) {
+        setPendingDeleteExercise(null)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [pendingDeleteExercise, deletingId])
 
   const loadGovernanceData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
@@ -70,6 +85,7 @@ export function AdminClinicsPage() {
 
     setLoading(true)
     setError('')
+    setActionError('')
     try {
       const [exerciseRows, overviewData] = await Promise.all([
         listExercises({ includeUnpublished: true }),
@@ -147,6 +163,7 @@ export function AdminClinicsPage() {
   function openCreateModal() {
     setEditingExercise(null)
     setModalError('')
+    setActionError('')
     setActionSuccess('')
     setModalOpen(true)
   }
@@ -154,12 +171,14 @@ export function AdminClinicsPage() {
   function openEditModal(exercise) {
     setEditingExercise(exercise)
     setModalError('')
+    setActionError('')
     setActionSuccess('')
     setModalOpen(true)
   }
 
   async function handleSaveExercise(payload) {
     setModalError('')
+    setActionError('')
     setActionSuccess('')
     try {
       if (editingExercise?.id) {
@@ -183,9 +202,9 @@ export function AdminClinicsPage() {
   }
 
   async function handleTogglePublish(exercise) {
-    if (!exercise?.id || togglingId) return
+    if (!exercise?.id || togglingId || deletingId) return
     setTogglingId(exercise.id)
-    setError('')
+    setActionError('')
     setActionSuccess('')
     try {
       const nextPublished = !exercise.is_published
@@ -195,9 +214,38 @@ export function AdminClinicsPage() {
       )
       await loadGovernanceData()
     } catch (err) {
-      setError(err?.message || 'Unable to toggle publication status.')
+      setActionError(err?.message || 'Unable to toggle publication status.')
     } finally {
       setTogglingId(null)
+    }
+  }
+
+  function requestDeleteExercise(exercise) {
+    if (!exercise?.id || deletingId) return
+    setActionError('')
+    setActionSuccess('')
+    setPendingDeleteExercise(exercise)
+  }
+
+  async function confirmDeleteExercise() {
+    if (!pendingDeleteExercise?.id || deletingId) return
+    const target = pendingDeleteExercise
+    setDeletingId(target.id)
+    setActionError('')
+    setActionSuccess('')
+    try {
+      await deleteExercise(target.id)
+      setPendingDeleteExercise(null)
+      setActionSuccess(`Deleted exercise "${target.title}" from the library.`)
+      await loadGovernanceData()
+    } catch (err) {
+      setPendingDeleteExercise(null)
+      setActionError(
+        err?.message ||
+          'Unable to delete exercise. If it is already assigned or logged by patients, unpublish it instead.'
+      )
+    } finally {
+      setDeletingId(null)
     }
   }
 
@@ -239,28 +287,28 @@ export function AdminClinicsPage() {
       )}
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadGovernanceData}>
-            Retry
-          </Button>
-        </div>
+        <AlertBanner
+          variant="error"
+          message={error}
+          onRetry={loadGovernanceData}
+          retrying={loading}
+        />
+      )}
+
+      {actionError && (
+        <AlertBanner
+          variant="error"
+          message={actionError}
+          onDismiss={() => setActionError('')}
+        />
       )}
 
       {actionSuccess && (
-        <div
-          role="status"
-          className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
-        >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-          <span>{actionSuccess}</span>
-        </div>
+        <AlertBanner
+          variant="success"
+          message={actionSuccess}
+          onDismiss={() => setActionSuccess('')}
+        />
       )}
 
       {/* KPI Row */}
@@ -311,6 +359,7 @@ export function AdminClinicsPage() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search exercises by title, description, or category..."
+                aria-label="Search platform exercises"
                 className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
             </div>
@@ -394,9 +443,11 @@ export function AdminClinicsPage() {
                   key={exercise.id}
                   exercise={exercise}
                   showPublishStatus
-                  onViewDetails={openEditModal}
+                  onEdit={openEditModal}
                   onTogglePublish={handleTogglePublish}
                   publishLoading={togglingId === exercise.id}
+                  onDelete={requestDeleteExercise}
+                  deleteLoading={deletingId === exercise.id}
                 />
               ))}
             </div>
@@ -483,6 +534,65 @@ export function AdminClinicsPage() {
         initialValues={editingExercise}
         error={modalError}
       />
+
+      {pendingDeleteExercise && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-exercise-modal-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !deletingId) {
+              setPendingDeleteExercise(null)
+            }
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                <ShieldAlert className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3
+                  id="delete-exercise-modal-title"
+                  className="font-display text-base font-semibold text-slate-900"
+                >
+                  Delete Exercise
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  Are you sure you want to permanently delete{' '}
+                  <strong className="text-slate-900">{pendingDeleteExercise.title}</strong>? If
+                  patients already have assignments, sessions, or progress logs referencing this
+                  exercise, deletion will be blocked and you should unpublish it instead.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={Boolean(deletingId)}
+                onClick={() => setPendingDeleteExercise(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="bg-rose-600 hover:bg-rose-700"
+                disabled={Boolean(deletingId)}
+                onClick={confirmDeleteExercise}
+              >
+                {deletingId ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                Delete Exercise
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

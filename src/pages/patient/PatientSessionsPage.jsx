@@ -1,30 +1,47 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
-  AlertCircle,
   ArrowRight,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   Clock,
   Dumbbell,
+  FileText,
   Loader2,
   MessageSquareText,
+  Printer,
   RefreshCw,
   Repeat,
+  Save,
   Search,
   Timer,
+  X,
 } from 'lucide-react'
 import { AppointmentsCard } from '../../components/rehab/AppointmentsCard'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
+import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { StatCard } from '../../components/ui/StatCard'
 import { useAuth } from '../../context/AuthContext'
 import { ROLES, ROUTES, SESSION_COMPLETION_STATUSES } from '../../lib/constants'
-import { getExerciseSessionsForPatient } from '../../services/patientManagementService'
+import {
+  formatDate as formatSharedDate,
+  formatDateTime as formatSharedDateTime,
+} from '../../lib/formatters'
+import {
+  createAppointment,
+  getAssignedTherapistsForPatient,
+  getAssignmentsForPatient,
+  getExerciseSessionsForPatient,
+  getVerifiedTherapistsDirectory,
+  updateAppointment,
+} from '../../services/patientManagementService'
 import { profileService } from '../../services/profileService'
 
 const SESSION_STATUS_TONE = {
@@ -33,25 +50,54 @@ const SESSION_STATUS_TONE = {
   'Stopped Early': 'amber',
 }
 
+const SESSION_MODES = [
+  { value: 'telehealth', label: 'Telehealth Video Visit' },
+  { value: 'in_person', label: 'In-Clinic Visit' },
+]
+
 function formatDateTime(dateString) {
-  if (!dateString) return 'Timestamp unavailable'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
+  return formatSharedDateTime(dateString, 'Timestamp unavailable', {
+    includeWeekday: true,
+    includeYear: true,
+  })
+}
+
+function toLocalDateTimeInputValue(dateInput = new Date()) {
+  const date = dateInput instanceof Date ? dateInput : new Date(dateInput)
+  if (Number.isNaN(date.getTime())) return ''
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const hours = String(date.getHours()).padStart(2, '0')
+  const mins = String(date.getMinutes()).padStart(2, '0')
+  return `${year}-${month}-${day}T${hours}:${mins}`
+}
+
+function getDefaultSlotValue() {
+  const tomorrow = new Date()
+  tomorrow.setDate(tomorrow.getDate() + 1)
+  tomorrow.setHours(10, 0, 0, 0)
+  return toLocalDateTimeInputValue(tomorrow)
+}
+
+function parseDateTimeInputSafe(value) {
+  if (!value) return null
+  const dt = new Date(value)
+  return Number.isNaN(dt.getTime()) ? null : dt
 }
 
 export function PatientSessionsPage() {
-  const { user, role, isConfigured } = useAuth()
+  const { user, profile, roleProfile, role, isConfigured } = useAuth()
+  const [searchParams] = useSearchParams()
+  const preselectedTherapistId = searchParams.get('therapistId') || ''
+  const preselectedRescheduleId = searchParams.get('reschedule') || ''
 
   const [sessions, setSessions] = useState([])
   const [appointments, setAppointments] = useState([])
+  const [assignments, setAssignments] = useState([])
+  const [assignedTherapists, setAssignedTherapists] = useState([])
+  const [verifiedTherapists, setVerifiedTherapists] = useState([])
+  const [directoryError, setDirectoryError] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -59,35 +105,214 @@ export function PatientSessionsPage() {
   const [searchQuery, setSearchQuery] = useState('')
   const [showAllAppointments, setShowAllAppointments] = useState(false)
 
+  // Book Appointment state
+  const [bookForm, setBookForm] = useState({
+    therapist_id: preselectedTherapistId,
+    appointment_date: getDefaultSlotValue(),
+    session_mode: 'telehealth',
+    notes: '',
+  })
+  const [booking, setBooking] = useState(false)
+  const [bookError, setBookError] = useState('')
+  const [bookSuccess, setBookSuccess] = useState('')
+
+  // Reschedule / Cancel Appointment state
+  const [rescheduleId, setRescheduleId] = useState('')
+  const [rescheduleForm, setRescheduleForm] = useState({
+    appointment_date: '',
+    session_mode: 'telehealth',
+    notes: '',
+  })
+  const [updatingApptId, setUpdatingApptId] = useState(null)
+  const [apptActionError, setApptActionError] = useState('')
+  const [apptActionSuccess, setApptActionSuccess] = useState('')
+
   const loadSessionsData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
       setSessions([])
       setAppointments([])
+      setAssignments([])
+      setAssignedTherapists([])
+      setVerifiedTherapists([])
       return
     }
 
     setLoading(true)
     setError('')
+    setDirectoryError('')
     try {
-      const [sessionRows, appointmentRows] = await Promise.all([
-        getExerciseSessionsForPatient(user.id),
-        profileService.getAppointmentsForUser({
-          userId: user.id,
-          role: role || ROLES.PATIENT,
-        }),
-      ])
+      const directoryPromise = getVerifiedTherapistsDirectory().catch((dirErr) => {
+        setDirectoryError(
+          dirErr?.message || 'Unable to load the verified therapist directory for booking.'
+        )
+        return []
+      })
+
+      const [sessionRows, appointmentRows, assignmentRows, assignedRows, directoryRows] =
+        await Promise.all([
+          getExerciseSessionsForPatient(user.id),
+          profileService.getAppointmentsForUser({
+            userId: user.id,
+            role: role || ROLES.PATIENT,
+          }),
+          getAssignmentsForPatient(user.id),
+          getAssignedTherapistsForPatient(user.id),
+          directoryPromise,
+        ])
       setSessions(sessionRows)
       setAppointments(appointmentRows)
+      setAssignments(assignmentRows)
+      setAssignedTherapists(assignedRows)
+      setVerifiedTherapists(directoryRows)
+
+      setBookForm((prev) => {
+        const preferred =
+          preselectedTherapistId &&
+          directoryRows.some((t) => t.user_id === preselectedTherapistId)
+            ? preselectedTherapistId
+            : prev.therapist_id && directoryRows.some((t) => t.user_id === prev.therapist_id)
+              ? prev.therapist_id
+              : assignedRows[0]?.therapist_id || directoryRows[0]?.user_id || ''
+        return { ...prev, therapist_id: preferred }
+      })
     } catch (err) {
       setError(err?.message || 'Unable to load your exercise session history and appointments.')
     } finally {
       setLoading(false)
     }
-  }, [isConfigured, user?.id, role])
+  }, [isConfigured, user?.id, role, preselectedTherapistId])
 
   useEffect(() => {
     loadSessionsData()
   }, [loadSessionsData])
+
+  useEffect(() => {
+    if (!preselectedRescheduleId || !appointments.length) return
+    const target = appointments.find(
+      (a) =>
+        a.id === preselectedRescheduleId &&
+        (a.status === 'scheduled' || a.status === 'rescheduled')
+    )
+    if (target) {
+      setRescheduleId(target.id)
+      setRescheduleForm({
+        appointment_date: toLocalDateTimeInputValue(target.appointment_date),
+        session_mode: target.session_mode || 'telehealth',
+        notes: target.notes || '',
+      })
+    }
+  }, [preselectedRescheduleId, appointments])
+
+  async function handleBookAppointment(event) {
+    event.preventDefault()
+    if (!user?.id || booking) return
+
+    setBookError('')
+    setBookSuccess('')
+
+    if (!bookForm.therapist_id) {
+      setBookError('Please select a verified occupational therapist.')
+      return
+    }
+    const parsedDate = parseDateTimeInputSafe(bookForm.appointment_date)
+    if (!parsedDate) {
+      setBookError('Please select a valid appointment date and time.')
+      return
+    }
+    if (parsedDate.getTime() < Date.now() - 5 * 60 * 1000) {
+      setBookError('Please choose a current or upcoming appointment date and time.')
+      return
+    }
+
+    setBooking(true)
+    try {
+      await createAppointment({
+        patient_id: user.id,
+        therapist_id: bookForm.therapist_id,
+        appointment_date: parsedDate.toISOString(),
+        session_mode: bookForm.session_mode,
+        status: 'scheduled',
+        notes: bookForm.notes,
+      })
+      setBookForm((prev) => ({
+        ...prev,
+        appointment_date: getDefaultSlotValue(),
+        notes: '',
+      }))
+      setBookSuccess('Your therapy appointment has been scheduled.')
+      await loadSessionsData()
+    } catch (err) {
+      setBookError(err?.message || 'Unable to schedule appointment.')
+    } finally {
+      setBooking(false)
+    }
+  }
+
+  async function handleCancelAppointment(appointmentId, nextStatus) {
+    if (!appointmentId || updatingApptId || nextStatus !== 'cancelled') return
+    setUpdatingApptId(appointmentId)
+    setApptActionError('')
+    setApptActionSuccess('')
+    try {
+      await updateAppointment(appointmentId, { status: 'cancelled' })
+      if (rescheduleId === appointmentId) {
+        setRescheduleId('')
+      }
+      setApptActionSuccess('Appointment cancelled.')
+      await loadSessionsData()
+    } catch (err) {
+      setApptActionError(err?.message || 'Unable to cancel this appointment.')
+    } finally {
+      setUpdatingApptId(null)
+    }
+  }
+
+  function handleStartReschedule(appointment) {
+    if (!appointment?.id) return
+    setApptActionError('')
+    setApptActionSuccess('')
+    setRescheduleId(appointment.id)
+    setRescheduleForm({
+      appointment_date: toLocalDateTimeInputValue(appointment.appointment_date),
+      session_mode: appointment.session_mode || 'telehealth',
+      notes: appointment.notes || '',
+    })
+  }
+
+  async function handleSaveReschedule(event) {
+    event.preventDefault()
+    if (!rescheduleId || updatingApptId) return
+
+    setApptActionError('')
+    setApptActionSuccess('')
+
+    const parsedDate = parseDateTimeInputSafe(rescheduleForm.appointment_date)
+    if (!parsedDate) {
+      setApptActionError('Please enter a valid new date and time for rescheduling.')
+      return
+    }
+    if (parsedDate.getTime() < Date.now() - 5 * 60 * 1000) {
+      setApptActionError('Rescheduled time must be in the present or future.')
+      return
+    }
+
+    setUpdatingApptId(rescheduleId)
+    try {
+      await updateAppointment(rescheduleId, {
+        appointment_date: parsedDate.toISOString(),
+        session_mode: rescheduleForm.session_mode,
+        status: 'rescheduled',
+        notes: rescheduleForm.notes,
+      })
+      setRescheduleId('')
+      setApptActionSuccess('Appointment rescheduled.')
+      await loadSessionsData()
+    } catch (err) {
+      setApptActionError(err?.message || 'Unable to reschedule appointment.')
+    } finally {
+      setUpdatingApptId(null)
+    }
+  }
 
   const completedSessionsCount = useMemo(
     () => sessions.filter((s) => s.completion_status === 'Completed').length,
@@ -171,21 +396,12 @@ export function PatientSessionsPage() {
         />
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="md" onClick={loadSessionsData}>
-            <RefreshCw className="h-4 w-4" />
-            Retry
-          </Button>
-        </div>
-      )}
+      <AlertBanner
+        variant="error"
+        message={error}
+        onRetry={loadSessionsData}
+        retrying={loading}
+      />
 
       {/* Summary Stats */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -380,39 +596,327 @@ export function PatientSessionsPage() {
           </CardBody>
         </Card>
 
-        {/* Appointments */}
-        <AppointmentsCard
-          className="lg:col-span-5"
-          appointments={displayedAppointments}
-          loading={loading}
-          role={ROLES.PATIENT}
-          onRefresh={loadSessionsData}
-          title={showAllAppointments ? 'All Therapy Appointments' : 'Upcoming Appointments'}
-          subtitle={
-            showAllAppointments
-              ? 'All scheduled, completed, and cancelled visits'
-              : 'Your upcoming telehealth and in-clinic visits'
-          }
-          emptyMessage={
-            showAllAppointments
-              ? 'No appointments recorded yet'
-              : 'No upcoming appointments scheduled'
-          }
+        {/* Appointments & Booking Column */}
+        <div className="space-y-6 lg:col-span-5">
+          {/* Book Appointment Card */}
+          <Card>
+            <CardHeader
+              title="Book Therapy Appointment"
+              subtitle="Schedule a telehealth or in-clinic visit with a verified occupational therapist"
+              action={
+                <Badge tone="teal">
+                  <CalendarPlus className="h-3 w-3" />
+                  Book Visit
+                </Badge>
+              }
+            />
+            <CardBody>
+              {directoryError ? (
+                <AlertBanner variant="warning" compact message={directoryError} />
+              ) : verifiedTherapists.length === 0 && !loading ? (
+                <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/50 px-4 py-5 text-center text-xs text-slate-500">
+                  No verified occupational therapists are available for booking yet.
+                </p>
+              ) : (
+                <form onSubmit={handleBookAppointment} className="space-y-3.5">
+                  <AlertBanner
+                    variant="error"
+                    compact
+                    message={bookError}
+                    onDismiss={() => setBookError('')}
+                  />
+                  <AlertBanner
+                    variant="success"
+                    compact
+                    message={bookSuccess}
+                    onDismiss={() => setBookSuccess('')}
+                  />
+
+                  <InputField
+                    id="patient-book-therapist"
+                    as="select"
+                    label="Verified Occupational Therapist *"
+                    value={bookForm.therapist_id}
+                    onChange={(e) => {
+                      setBookForm((prev) => ({ ...prev, therapist_id: e.target.value }))
+                      setBookError('')
+                    }}
+                    options={[
+                      { value: '', label: 'Select a verified therapist...' },
+                      ...verifiedTherapists.map((t) => ({
+                        value: t.user_id,
+                        label: `${t.full_name}${t.specialization ? ` — ${t.specialization}` : ''}${
+                          t.clinic_name ? ` (${t.clinic_name})` : ''
+                        }`,
+                      })),
+                    ]}
+                  />
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <InputField
+                      id="patient-book-datetime"
+                      type="datetime-local"
+                      label="Date & Time *"
+                      value={bookForm.appointment_date}
+                      onChange={(e) => {
+                        setBookForm((prev) => ({ ...prev, appointment_date: e.target.value }))
+                        setBookError('')
+                      }}
+                      required
+                    />
+                    <InputField
+                      id="patient-book-mode"
+                      as="select"
+                      label="Session Mode *"
+                      value={bookForm.session_mode}
+                      onChange={(e) =>
+                        setBookForm((prev) => ({ ...prev, session_mode: e.target.value }))
+                      }
+                      options={SESSION_MODES}
+                    />
+                  </div>
+
+                  <InputField
+                    id="patient-book-notes"
+                    as="textarea"
+                    label="Visit Notes / Goals (Optional)"
+                    placeholder="Share questions, hand/arm symptoms, or goals for this consultation..."
+                    value={bookForm.notes}
+                    onChange={(e) =>
+                      setBookForm((prev) => ({ ...prev, notes: e.target.value }))
+                    }
+                  />
+
+                  <Button
+                    type="submit"
+                    variant="teal"
+                    size="md"
+                    className="w-full"
+                    disabled={booking || !isConfigured || loading}
+                  >
+                    {booking ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Scheduling...
+                      </>
+                    ) : (
+                      <>
+                        <CalendarPlus className="h-4 w-4" />
+                        Schedule Appointment
+                      </>
+                    )}
+                  </Button>
+                </form>
+              )}
+            </CardBody>
+          </Card>
+
+          {/* Reschedule Inline Panel */}
+          {rescheduleId && (
+            <Card className="border-amber-200 bg-amber-50/30">
+              <CardHeader
+                title="Reschedule Appointment"
+                subtitle="Choose an updated date, time, or session mode"
+                action={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setRescheduleId('')}
+                    aria-label="Close reschedule form"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                }
+              />
+              <CardBody>
+                <form onSubmit={handleSaveReschedule} className="space-y-3">
+                  <InputField
+                    id="patient-reschedule-datetime"
+                    type="datetime-local"
+                    label="New Date & Time *"
+                    value={rescheduleForm.appointment_date}
+                    onChange={(e) =>
+                      setRescheduleForm((prev) => ({ ...prev, appointment_date: e.target.value }))
+                    }
+                    required
+                  />
+                  <InputField
+                    id="patient-reschedule-mode"
+                    as="select"
+                    label="Session Mode"
+                    value={rescheduleForm.session_mode}
+                    onChange={(e) =>
+                      setRescheduleForm((prev) => ({ ...prev, session_mode: e.target.value }))
+                    }
+                    options={SESSION_MODES}
+                  />
+                  <InputField
+                    id="patient-reschedule-notes"
+                    as="textarea"
+                    label="Notes"
+                    value={rescheduleForm.notes}
+                    onChange={(e) =>
+                      setRescheduleForm((prev) => ({ ...prev, notes: e.target.value }))
+                    }
+                  />
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setRescheduleId('')}
+                      disabled={Boolean(updatingApptId)}
+                    >
+                      Close
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="teal"
+                      size="sm"
+                      disabled={Boolean(updatingApptId)}
+                    >
+                      {updatingApptId ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Save className="h-3.5 w-3.5" />
+                      )}
+                      Confirm Reschedule
+                    </Button>
+                  </div>
+                </form>
+              </CardBody>
+            </Card>
+          )}
+
+          <AlertBanner
+            variant="error"
+            compact
+            message={apptActionError}
+            onDismiss={() => setApptActionError('')}
+          />
+          <AlertBanner
+            variant="success"
+            compact
+            message={apptActionSuccess}
+            onDismiss={() => setApptActionSuccess('')}
+          />
+
+          <AppointmentsCard
+            appointments={displayedAppointments}
+            loading={loading}
+            role={ROLES.PATIENT}
+            onRefresh={loadSessionsData}
+            onUpdateStatus={isConfigured ? handleCancelAppointment : undefined}
+            onReschedule={isConfigured ? handleStartReschedule : undefined}
+            updatingId={updatingApptId}
+            title={showAllAppointments ? 'All Therapy Appointments' : 'Upcoming Appointments'}
+            subtitle={
+              showAllAppointments
+                ? 'All scheduled, rescheduled, completed, and cancelled visits'
+                : 'Your upcoming telehealth and in-clinic visits'
+            }
+            emptyMessage={
+              showAllAppointments
+                ? 'No appointments recorded yet'
+                : 'No upcoming appointments scheduled'
+            }
+            action={
+              appointments.length > upcomingAppointments.length ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowAllAppointments((prev) => !prev)}
+                >
+                  {showAllAppointments
+                    ? `Upcoming (${upcomingAppointments.length})`
+                    : `Show All (${appointments.length})`}
+                </Button>
+              ) : null
+            }
+          />
+        </div>
+      </div>
+
+      {/* Unified Clinical & Rehabilitation Record Summary */}
+      <Card>
+        <CardHeader
+          title="Rehabilitation Record Summary"
+          subtitle="Consolidated clinical profile, assigned therapists, active care plan prescriptions, and session totals"
           action={
-            appointments.length > upcomingAppointments.length ? (
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <Badge tone="blue">
+                <FileText className="h-3 w-3" />
+                Clinical Summary
+              </Badge>
               <Button
-                variant="ghost"
+                variant="secondary"
                 size="sm"
-                onClick={() => setShowAllAppointments((prev) => !prev)}
+                onClick={() => window.print()}
               >
-                {showAllAppointments
-                  ? `Upcoming (${upcomingAppointments.length})`
-                  : `Show All (${appointments.length})`}
+                <Printer className="h-3.5 w-3.5" />
+                Print Record
               </Button>
-            ) : null
+            </div>
           }
         />
-      </div>
+        <CardBody className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                Patient
+              </p>
+              <p className="mt-1 text-sm font-semibold text-slate-900">
+                {profile?.full_name || user?.email || 'Patient'}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                DOB: {formatSharedDate(roleProfile?.date_of_birth, 'Not provided')}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                Rehab Focus &amp; Clinic
+              </p>
+              <p className="mt-1 text-sm font-semibold text-slate-900">
+                {roleProfile?.rehab_focus || 'Not specified'}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {roleProfile?.referring_clinic || 'No referring clinic recorded'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                Assigned Care Team
+              </p>
+              <p className="mt-1 text-sm font-semibold text-slate-900">
+                {assignedTherapists.length > 0
+                  ? assignedTherapists.map((t) => t.full_name).join(', ')
+                  : 'Unassigned'}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {assignments.filter((a) => a.status === 'Assigned' || a.status === 'In Progress').length}{' '}
+                active prescription(s)
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                Last Profile Update
+              </p>
+              <p className="mt-1 text-sm font-semibold text-slate-900">
+                {formatSharedDateTime(roleProfile?.updated_at, 'Not recorded')}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {completedSessionsCount} completed session(s) • {totalDurationMinutes} min
+              </p>
+            </div>
+          </div>
+
+          {roleProfile?.rehabilitation_notes && (
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-4 text-xs leading-relaxed text-slate-700">
+              <p className="font-semibold text-slate-900">Clinical &amp; Patient Rehabilitation Notes</p>
+              <p className="mt-1 whitespace-pre-line">{roleProfile.rehabilitation_notes}</p>
+            </div>
+          )}
+        </CardBody>
+      </Card>
     </div>
   )
 }

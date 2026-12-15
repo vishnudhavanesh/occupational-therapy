@@ -19,9 +19,14 @@ import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { useAuth } from '../../context/AuthContext'
 import { REHAB_FOCUS_AREAS, ROUTES } from '../../lib/constants'
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-const PHONE_REGEX = /^[+\d()\s.-]{7,20}$/
+import {
+  formatAuthError,
+  isValidEmail,
+  isValidPhone,
+  validateDateOfBirth,
+  validatePassword,
+} from './authUtils'
+import { useRedirectAuthenticatedUser } from './useRedirectAuthenticatedUser'
 
 const INITIAL_FORM = {
   fullName: '',
@@ -57,6 +62,8 @@ export function PatientRegisterPage() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
+  useRedirectAuthenticatedUser({ disabled: submitting })
+
   const focusOptions = [
     { value: '', label: 'Select primary rehabilitation focus' },
     ...REHAB_FOCUS_AREAS.map((area) => ({ value: area, label: area })),
@@ -86,24 +93,19 @@ export function PatientRegisterPage() {
 
     if (!form.email.trim()) {
       nextErrors.email = 'Email address is required.'
-    } else if (!EMAIL_REGEX.test(form.email.trim())) {
+    } else if (!isValidEmail(form.email)) {
       nextErrors.email = 'Enter a valid email address.'
     }
 
     if (!form.phone.trim()) {
       nextErrors.phone = 'Phone number is required.'
-    } else if (!PHONE_REGEX.test(form.phone.trim())) {
-      nextErrors.phone = 'Enter a valid phone number.'
+    } else if (!isValidPhone(form.phone)) {
+      nextErrors.phone = 'Enter a valid phone number (7–15 digits).'
     }
 
-    if (!form.dateOfBirth) {
-      nextErrors.dateOfBirth = 'Date of birth is required.'
-    } else {
-      const dob = new Date(form.dateOfBirth)
-      const today = new Date()
-      if (Number.isNaN(dob.getTime()) || dob >= today) {
-        nextErrors.dateOfBirth = 'Enter a valid past date of birth.'
-      }
+    const dobError = validateDateOfBirth(form.dateOfBirth)
+    if (dobError) {
+      nextErrors.dateOfBirth = dobError
     }
 
     if (!form.rehabFocus) {
@@ -112,15 +114,18 @@ export function PatientRegisterPage() {
 
     if (
       form.emergencyContactPhone.trim() &&
-      !PHONE_REGEX.test(form.emergencyContactPhone.trim())
+      !isValidPhone(form.emergencyContactPhone)
     ) {
-      nextErrors.emergencyContactPhone = 'Enter a valid emergency contact phone number.'
+      nextErrors.emergencyContactPhone =
+        'Enter a valid emergency contact phone number (7–15 digits).'
     }
 
-    if (!form.password) {
-      nextErrors.password = 'Password is required.'
-    } else if (form.password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.'
+    const passwordError = validatePassword(form.password, {
+      minLength: 8,
+      requiredMessage: 'Password is required.',
+    })
+    if (passwordError) {
+      nextErrors.password = passwordError
     }
 
     if (!form.confirmPassword) {
@@ -178,12 +183,18 @@ export function PatientRegisterPage() {
         return
       }
 
+      const isObfuscatedExisting =
+        Array.isArray(data?.user?.identities) && data.user.identities.length === 0
       setSubmitNotice(
-        'Patient account created. Please check your inbox to confirm your email address, then sign in to access your patient portal.'
+        isObfuscatedExisting
+          ? 'If this email address is not already registered and confirmed, a confirmation link has been sent to your inbox. You can also sign in or reset your password if you already have an account.'
+          : 'Patient account created. Please check your inbox to confirm your email address, then sign in to access your patient portal.'
       )
       setForm(INITIAL_FORM)
     } catch (err) {
-      setSubmitError(err?.message || 'Unable to complete patient registration. Please try again.')
+      setSubmitError(
+        formatAuthError(err, 'Unable to complete patient registration. Please try again.')
+      )
     } finally {
       setSubmitting(false)
     }

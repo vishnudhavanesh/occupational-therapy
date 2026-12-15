@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   CalendarCheck,
+  Camera,
   CheckCircle2,
   ClipboardList,
   Database,
@@ -17,7 +18,6 @@ import {
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Card, CardBody } from '../components/ui/Card'
-import { IntegrationBanner } from '../components/ui/IntegrationBanner'
 import { ROUTES } from '../lib/constants'
 
 const CAPABILITIES = [
@@ -45,10 +45,10 @@ const CAPABILITIES = [
   {
     icon: Sparkles,
     tone: 'bg-teal-50 text-teal-700 ring-teal-200/70',
-    title: 'AI Support Readiness',
+    title: 'Guided Rehab Assistant & Camera Prep',
     description:
-      'Architected for future AI-assisted exercise guidance and clinical summary workflows once backend model services are connected—with zero placeholder AI claims.',
-    badge: 'Planned Integration',
+      'Context-aware exercise guidance grounded in prescribed routines and precautions, paired with an opt-in local WebRTC camera mirror and MediaPipe ROM architecture.',
+    badge: 'Safety-First',
   },
 ]
 
@@ -68,7 +68,7 @@ const ROLE_WORKFLOWS = [
       'Rehabilitation focus & ADL milestone tracking',
     ],
     previewRoute: ROUTES.PATIENT_DASHBOARD,
-    previewLabel: 'Preview Patient Dashboard',
+    previewLabel: 'Open Patient Portal',
     registerRoute: ROUTES.REGISTER_PATIENT,
     registerLabel: 'Register as Patient',
   },
@@ -87,7 +87,7 @@ const ROLE_WORKFLOWS = [
       'Daily clinical schedule & note reminders',
     ],
     previewRoute: ROUTES.THERAPIST_DASHBOARD,
-    previewLabel: 'Preview Therapist Dashboard',
+    previewLabel: 'Open Therapist Workspace',
     registerRoute: ROUTES.REGISTER_THERAPIST,
     registerLabel: 'Apply as Therapist',
   },
@@ -106,7 +106,7 @@ const ROLE_WORKFLOWS = [
       'Supabase auth & security readiness tracking',
     ],
     previewRoute: ROUTES.ADMIN_DASHBOARD,
-    previewLabel: 'Preview Admin Console',
+    previewLabel: 'Open Admin Console',
     registerRoute: ROUTES.LOGIN,
     registerLabel: 'Sign In to Console',
   },
@@ -121,9 +121,9 @@ const TRUST_PILLARS = [
   },
   {
     icon: Database,
-    title: 'Supabase-Ready Auth Contracts',
+    title: 'Role-Scoped Supabase Auth',
     description:
-      'Pre-wired authentication service contracts mapping registration metadata directly to profiles, patient records, and therapist verification status.',
+      'Authenticated session contracts mapping registration metadata directly to database profiles, patient records, and therapist verification status.',
   },
   {
     icon: Activity,
@@ -208,7 +208,7 @@ export function LandingPage() {
                       </h2>
                     </div>
                     <span className="rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-medium ring-1 ring-white/25">
-                      Frontend Preview
+                      Clinical Platform
                     </span>
                   </div>
                 </div>
@@ -251,8 +251,8 @@ export function LandingPage() {
                     </p>
                   </div>
 
-                  <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
-                    <span className="text-slate-500">Explore live dashboard prototypes:</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+                    <span className="text-slate-500">Access your care portal:</span>
                     <div className="flex items-center gap-2 font-semibold">
                       <Link
                         to={ROUTES.PATIENT_DASHBOARD}
@@ -320,12 +320,48 @@ export function LandingPage() {
           })}
         </div>
 
-        <IntegrationBanner
-          mode="ai"
-          className="mt-8"
-          title="AI Support Readiness — Planned Future Integration"
-          description="RehabCare is designed to support optional AI-assisted exercise guidance and clinical documentation summaries in a later phase. No simulated or fabricated AI scores are generated in this foundation release."
-        />
+        <Card className="mt-8 border-teal-200/80 bg-gradient-to-br from-teal-50/60 via-white to-sky-50/50">
+          <CardBody className="grid gap-6 p-6 sm:p-7 lg:grid-cols-12 lg:items-center">
+            <div className="space-y-2 lg:col-span-5">
+              <Badge tone="teal">
+                <Sparkles className="h-3.5 w-3.5" />
+                Grounded Guidance &amp; Local Vision Architecture
+              </Badge>
+              <h3 className="font-display text-xl font-bold text-slate-900">
+                Supportive home guidance without fabricated clinical claims
+              </h3>
+              <p className="text-sm leading-relaxed text-slate-600">
+                Patients get interactive answers grounded strictly in their prescribed exercises,
+                safety precautions, and session history—never unverified diagnostic claims.
+              </p>
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2 lg:col-span-7">
+              <div className="rounded-2xl border border-teal-200/70 bg-white p-4 shadow-2xs">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Sparkles className="h-4 w-4 text-teal-600" />
+                  Rehabilitation Assistant
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  Answers pacing, precaution, and routine questions from active patient records,
+                  with red-flag symptom escalation and optional external AI endpoint integration.
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-sky-200/70 bg-white p-4 shadow-2xs">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                  <Camera className="h-4 w-4 text-sky-600" />
+                  Camera Movement Monitor
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  Opt-in local WebRTC mirror with category-specific ROM reference guides for hand,
+                  wrist, elbow, and shoulder exercises—zero video upload and honest MediaPipe
+                  landmark readiness.
+                </p>
+              </div>
+            </div>
+          </CardBody>
+        </Card>
       </section>
 
       {/* Role Workflows Section */}
@@ -338,8 +374,8 @@ export function LandingPage() {
                 Dedicated experiences for every care participant
               </h2>
               <p className="mt-3 text-base text-slate-600">
-                Preview each role dashboard directly during the frontend foundation phase, or jump
-                straight into patient or therapist onboarding.
+                Sign in to your role-scoped workspace, or jump straight into patient or therapist
+                onboarding.
               </p>
             </div>
           </div>
@@ -463,7 +499,7 @@ export function LandingPage() {
               </h2>
               <p className="mt-2 text-sm leading-relaxed text-sky-100 sm:text-base">
                 Create a patient or occupational therapist account, sign in to an existing
-                workspace, or preview any role dashboard.
+                workspace, or open your role portal.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3">

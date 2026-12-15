@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   AlertCircle,
   ArrowLeft,
@@ -16,24 +16,21 @@ import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { useAuth } from '../../context/AuthContext'
 import { ROLE_HOME_ROUTES, ROUTES } from '../../lib/constants'
-
-function parseRecoveryUrlError(location) {
-  const hashParams = new URLSearchParams(
-    location.hash?.startsWith('#') ? location.hash.slice(1) : location.hash || ''
-  )
-  const searchParams = new URLSearchParams(location.search || '')
-  const errorDesc =
-    hashParams.get('error_description') ||
-    searchParams.get('error_description') ||
-    hashParams.get('error') ||
-    searchParams.get('error')
-
-  return errorDesc ? errorDesc.replace(/\+/g, ' ') : ''
-}
+import { formatAuthError, parseAuthUrlFeedback, validatePassword } from './authUtils'
 
 export function ResetPasswordPage() {
   const location = useLocation()
-  const { session, user, role, loading, isConfigured, updatePassword } = useAuth()
+  const navigate = useNavigate()
+  const {
+    session,
+    user,
+    role,
+    loading,
+    isRecoveryMode,
+    isConfigured,
+    updatePassword,
+    signOut,
+  } = useAuth()
 
   const [form, setForm] = useState({
     password: '',
@@ -45,8 +42,12 @@ export function ResetPasswordPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
 
-  const urlRecoveryError = useMemo(() => parseRecoveryUrlError(location), [location])
+  const urlRecoveryError = useMemo(
+    () => parseAuthUrlFeedback(location).errorMessage,
+    [location]
+  )
   const hasActiveSession = Boolean(session?.user || user)
   const dashboardRoute = role ? ROLE_HOME_ROUTES[role] || ROUTES.LOGIN : ROUTES.LOGIN
 
@@ -67,10 +68,12 @@ export function ResetPasswordPage() {
   function validate() {
     const nextErrors = {}
 
-    if (!form.password) {
-      nextErrors.password = 'New password is required.'
-    } else if (form.password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters.'
+    const passwordError = validatePassword(form.password, {
+      minLength: 8,
+      requiredMessage: 'New password is required.',
+    })
+    if (passwordError) {
+      nextErrors.password = passwordError
     }
 
     if (!form.confirmPassword) {
@@ -110,8 +113,10 @@ export function ResetPasswordPage() {
       setForm({ password: '', confirmPassword: '' })
     } catch (err) {
       setSubmitError(
-        err?.message ||
+        formatAuthError(
+          err,
           'Unable to update password. Your recovery link may have expired — please request a new one.'
+        )
       )
     } finally {
       setSubmitting(false)
@@ -285,13 +290,33 @@ export function ResetPasswordPage() {
       ) : null}
 
       <div className="border-t border-slate-100 pt-4">
-        <Link
-          to={ROUTES.LOGIN}
-          className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-800 hover:underline"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          Back to Sign In
-        </Link>
+        {isRecoveryMode && hasActiveSession && !updated ? (
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={async () => {
+              setSigningOut(true)
+              try {
+                await signOut()
+              } finally {
+                setSigningOut(false)
+                navigate(ROUTES.LOGIN, { replace: true })
+              }
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-800 hover:underline disabled:opacity-50"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {signingOut ? 'Signing out...' : 'Sign out & return to Sign In'}
+          </button>
+        ) : (
+          <Link
+            to={ROUTES.LOGIN}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 hover:text-sky-800 hover:underline"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            Back to Sign In
+          </Link>
+        )}
       </div>
     </div>
   )

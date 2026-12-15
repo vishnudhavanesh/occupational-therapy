@@ -1,5 +1,6 @@
-import { CalendarClock, Loader2, MapPin, RefreshCw, Video } from 'lucide-react'
+import { AlertCircle, CalendarClock, Loader2, MapPin, RefreshCw, Video } from 'lucide-react'
 import { ROLES } from '../../lib/constants'
+import { formatDateTime } from '../../lib/formatters'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Card, CardBody, CardHeader } from '../ui/Card'
@@ -11,25 +12,15 @@ const APPOINTMENT_STATUS_TONES = {
   rescheduled: 'amber',
 }
 
-function formatDateTime(dateString) {
-  if (!dateString) return 'Date pending'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
-}
-
 export function AppointmentsCard({
   appointments = [],
   loading = false,
+  error = '',
+  onRetry,
   role = ROLES.PATIENT,
   onRefresh,
   onUpdateStatus,
+  onReschedule,
   updatingId = null,
   title = 'Appointments',
   subtitle = 'Scheduled telehealth and in-clinic visits',
@@ -37,13 +28,15 @@ export function AppointmentsCard({
   action = null,
   className = '',
 }) {
+  const retryHandler = onRetry || onRefresh
+
   return (
     <Card className={className}>
       <CardHeader
         title={title}
         subtitle={subtitle}
         action={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {action}
             {onRefresh && (
               <Button
@@ -61,9 +54,28 @@ export function AppointmentsCard({
       />
       <CardBody className="space-y-3">
         {loading ? (
-          <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
-            <Loader2 className="h-4 w-4 animate-spin text-teal-600" />
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500"
+          >
+            <Loader2 className="h-4 w-4 animate-spin text-teal-600" aria-hidden="true" />
             Loading appointments...
+          </div>
+        ) : error ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
+              <span>{error}</span>
+            </div>
+            {retryHandler && (
+              <Button variant="secondary" size="sm" onClick={retryHandler}>
+                Retry
+              </Button>
+            )}
           </div>
         ) : appointments.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center">
@@ -116,26 +128,41 @@ export function AppointmentsCard({
                   )}
                 </div>
 
-                {onUpdateStatus && appointment.status === 'scheduled' && (
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      disabled={updatingId === appointment.id}
-                      onClick={() => onUpdateStatus(appointment.id, 'completed')}
-                    >
-                      Mark Completed
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={updatingId === appointment.id}
-                      onClick={() => onUpdateStatus(appointment.id, 'cancelled')}
-                    >
-                      Cancel
-                    </Button>
-                  </div>
-                )}
+                {(appointment.status === 'scheduled' || appointment.status === 'rescheduled') &&
+                  (onUpdateStatus || onReschedule) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {onUpdateStatus && role !== ROLES.PATIENT && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          disabled={updatingId === appointment.id}
+                          onClick={() => onUpdateStatus(appointment.id, 'completed')}
+                        >
+                          Mark Completed
+                        </Button>
+                      )}
+                      {onReschedule && (
+                        <Button
+                          variant="soft"
+                          size="sm"
+                          disabled={updatingId === appointment.id}
+                          onClick={() => onReschedule(appointment)}
+                        >
+                          Reschedule
+                        </Button>
+                      )}
+                      {onUpdateStatus && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={updatingId === appointment.id}
+                          onClick={() => onUpdateStatus(appointment.id, 'cancelled')}
+                        >
+                          {role === ROLES.PATIENT ? 'Cancel Appointment' : 'Cancel'}
+                        </Button>
+                      )}
+                    </div>
+                  )}
               </div>
             )
           })

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  AlertCircle,
   Bookmark,
   Calendar,
   ClipboardList,
@@ -19,6 +18,7 @@ import {
 } from 'lucide-react'
 import { ExerciseCard } from '../../components/rehab/ExerciseCard'
 import { SafetyPrecautionsBanner } from '../../components/rehab/SafetyPrecautionsBanner'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody } from '../../components/ui/Card'
@@ -30,6 +30,7 @@ import {
   EXERCISE_CATEGORIES,
   EXERCISE_DIFFICULTIES,
 } from '../../lib/constants'
+import { formatDate as formatSharedDate, formatDifficulty } from '../../lib/formatters'
 import {
   getMyBookmarkedExerciseIds,
   listExercises,
@@ -52,25 +53,7 @@ const DIFFICULTY_TONE = {
 }
 
 function formatDate(dateString) {
-  if (!dateString) return 'Flexible date'
-  const date =
-    typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString)
-      ? (() => {
-          const [y, m, d] = dateString.split('-').map(Number)
-          return new Date(y, m - 1, d)
-        })()
-      : new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(date)
-}
-
-function formatDifficulty(value) {
-  if (!value) return 'Beginner'
-  return value.charAt(0).toUpperCase() + value.slice(1)
+  return formatSharedDate(dateString, 'Flexible date')
 }
 
 export function PatientExerciseLibraryPage() {
@@ -84,6 +67,7 @@ export function PatientExerciseLibraryPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [bookmarkingId, setBookmarkingId] = useState(null)
+  const [bookmarkError, setBookmarkError] = useState('')
 
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('All')
@@ -101,6 +85,7 @@ export function PatientExerciseLibraryPage() {
 
     setLoading(true)
     setError('')
+    setBookmarkError('')
     try {
       const [patientAssignments, publishedExercises, bookmarks] = await Promise.all([
         getAssignmentsForPatient(user.id),
@@ -126,7 +111,7 @@ export function PatientExerciseLibraryPage() {
     if (!user?.id || !exercise?.id || bookmarkingId) return
     const currentlyBookmarked = bookmarkedIds.has(exercise.id)
     setBookmarkingId(exercise.id)
-    setError('')
+    setBookmarkError('')
     try {
       const nextBookmarked = await toggleBookmark(user.id, exercise.id, currentlyBookmarked)
       setBookmarkedIds((prev) => {
@@ -139,7 +124,7 @@ export function PatientExerciseLibraryPage() {
         return next
       })
     } catch (err) {
-      setError(err?.message || 'Unable to update your bookmark.')
+      setBookmarkError(err?.message || 'Unable to update your bookmark.')
     } finally {
       setBookmarkingId(null)
     }
@@ -263,21 +248,19 @@ export function PatientExerciseLibraryPage() {
 
       <SafetyPrecautionsBanner />
 
-      {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="md" onClick={loadProgramData}>
-            <RefreshCw className="h-4 w-4" />
-            Retry
-          </Button>
-        </div>
-      )}
+      <AlertBanner
+        variant="error"
+        message={error}
+        onRetry={loadProgramData}
+        retrying={loading}
+      />
+
+      <AlertBanner
+        variant="error"
+        compact
+        message={bookmarkError}
+        onDismiss={() => setBookmarkError('')}
+      />
 
       {/* Accessible Section Tabs */}
       <div

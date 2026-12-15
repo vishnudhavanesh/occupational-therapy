@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
-  AlertCircle,
   CalendarClock,
   CheckCircle2,
   Edit3,
@@ -13,6 +12,7 @@ import {
   X,
 } from 'lucide-react'
 import { AppointmentsCard } from '../../components/rehab/AppointmentsCard'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -21,6 +21,7 @@ import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { useAuth } from '../../context/AuthContext'
 import { ROLES, ROUTES, VERIFICATION_STATUS } from '../../lib/constants'
+import { formatDateTime } from '../../lib/formatters'
 import {
   createAppointment,
   getAssignedPatientsForTherapist,
@@ -29,10 +30,25 @@ import {
 import { profileService } from '../../services/profileService'
 
 const APPOINTMENT_STATUSES = ['scheduled', 'rescheduled', 'completed', 'cancelled']
+const ACTIVE_APPOINTMENT_STATUSES = new Set(['scheduled', 'rescheduled'])
 const SESSION_MODES = [
   { value: 'telehealth', label: 'Telehealth Video Visit' },
   { value: 'in_person', label: 'In-Clinic Visit' },
 ]
+
+function parseDateTimeInputSafe(value) {
+  if (!value || typeof value !== 'string') return null
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date
+}
+
+function formatAppointmentOptionLabel(appt) {
+  const name = appt.patient_name || 'Patient'
+  const dateLabel = formatDateTime(appt.appointment_date, 'Date pending', {
+    includeYear: true,
+  })
+  return `${name} — ${dateLabel} (${appt.status})`
+}
 
 function toLocalDateTimeInputValue(dateInput = new Date()) {
   const date = dateInput instanceof Date ? dateInput : new Date(dateInput)
@@ -54,6 +70,8 @@ function getDefaultSlotValue() {
 
 export function TherapistSchedulePage() {
   const { user, role, verificationStatus, isConfigured } = useAuth()
+  const [searchParams] = useSearchParams()
+  const initialAppointmentId = searchParams.get('appointmentId') || ''
 
   const [appointments, setAppointments] = useState([])
   const [assignedPatients, setAssignedPatients] = useState([])
@@ -111,12 +129,28 @@ export function TherapistSchedulePage() {
             ? prev.patient_id
             : patientsData[0]?.patient_id || '',
       }))
+      setSelectedAppointmentId((prev) => {
+        if (prev && apptsData.some((appt) => appt.id === prev)) return prev
+        if (initialAppointmentId) {
+          const matched = apptsData.find((appt) => appt.id === initialAppointmentId)
+          if (matched) {
+            setEditForm({
+              appointment_date: toLocalDateTimeInputValue(matched.appointment_date),
+              session_mode: matched.session_mode || 'telehealth',
+              status: matched.status || 'scheduled',
+              notes: matched.notes || '',
+            })
+            return matched.id
+          }
+        }
+        return ''
+      })
     } catch (err) {
       setError(err?.message || 'Unable to load clinical schedule.')
     } finally {
       setLoading(false)
     }
-  }, [isConfigured, user?.id, role, isVerified])
+  }, [isConfigured, user?.id, role, isVerified, initialAppointmentId])
 
   useEffect(() => {
     loadScheduleData()
@@ -126,6 +160,40 @@ export function TherapistSchedulePage() {
     if (statusFilter === 'All') return appointments
     return appointments.filter((item) => item.status === statusFilter)
   }, [appointments, statusFilter])
+
+  const reschedulableAppointments = useMemo(
+    () => appointments.filter((item) => ACTIVE_APPOINTMENT_STATUSES.has(item.status)),
+    [appointments]
+  )
+
+  const selectedAppointment = useMemo(
+    () => appointments.find((item) => item.id === selectedAppointmentId) ?? null,
+    [appointments, selectedAppointmentId]
+  )
+
+  const activePatientIds = useMemo(
+    () => new Set(assignedPatients.map((p) => p.patient_id)),
+    [assignedPatients]
+  )
+
+  const selectedAppointmentReadOnly = useMemo(() => {
+    if (!selectedAppointment) return false
+    if (selectedAppointment.status === 'cancelled') return true
+    if (
+      selectedAppointment.status === 'completed' &&
+      !activePatientIds.has(selectedAppointment.patient_id)
+    ) {
+      return true
+    }
+    return false
+  }, [selectedAppointment, activePatientIds])
+
+  const allowedEditStatuses = useMemo(() => {
+    if (!selectedAppointment) return APPOINTMENT_STATUSES
+    if (selectedAppointment.status === 'completed') return ['completed']
+    if (selectedAppointment.status === 'cancelled') return ['cancelled']
+    return APPOINTMENT_STATUSES
+  }, [selectedAppointment])
 
   function handleSelectForEdit(appointmentId) {
     setSelectedAppointmentId(appointmentId)
@@ -145,15 +213,26 @@ export function TherapistSchedulePage() {
     event.preventDefault()
     if (!user?.id || creating) return
 
-    setCreating(true)
     setCreateError('')
     setCreateSuccess('')
+
+    if (!createForm.patient_id) {
+      setCreateError('Please select an assigned patient.')
+      return
+    }
+
+    const parsedDate = parseDateTimeInputSafe(createForm.appointment_date)
+    if (!parsedDate) {
+      setCreateError('Please enter a valid appointment date and time.')
+      return
+    }
+
+    setCreating(true)
     try {
-      const isoDate = new Date(createForm.appointment_date).toISOString()
       await createAppointment({
         patient_id: createForm.patient_id,
         therapist_id: user.id,
-        appointment_date: isoDate,
+        appointment_date: parsedDate.toISOString(),
         session_mode: createForm.session_mode,
         status: 'scheduled',
         notes: createForm.notes,
@@ -188,16 +267,35 @@ export function TherapistSchedulePage() {
     event.preventDefault()
     if (!selectedAppointmentId || updatingId) return
 
-    setUpdatingId(selectedAppointmentId)
     setUpdateError('')
     setUpdateSuccess('')
-    try {
-      const isoDate = editForm.appointment_date
-        ? new Date(editForm.appointment_date).toISOString()
-        : undefined
 
+    if (selectedAppointmentReadOnly) {
+      setUpdateError(
+        selectedAppointment?.status === 'cancelled'
+          ? 'Cancelled appointments cannot be edited or reopened. Schedule a new appointment instead.'
+          : 'Completed appointments without an active care relationship are read-only.'
+      )
+      return
+    }
+
+    const parsedDate = parseDateTimeInputSafe(editForm.appointment_date)
+    if (!parsedDate) {
+      setUpdateError('Please enter a valid date and time for this appointment.')
+      return
+    }
+
+    if (!allowedEditStatuses.includes(editForm.status)) {
+      setUpdateError(
+        `Cannot change a ${selectedAppointment?.status || 'current'} appointment to ${editForm.status}.`
+      )
+      return
+    }
+
+    setUpdatingId(selectedAppointmentId)
+    try {
       await updateAppointment(selectedAppointmentId, {
-        appointment_date: isoDate,
+        appointment_date: parsedDate.toISOString(),
         session_mode: editForm.session_mode,
         status: editForm.status,
         notes: editForm.notes,
@@ -267,18 +365,7 @@ export function TherapistSchedulePage() {
       )}
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadScheduleData}>
-            Retry
-          </Button>
-        </div>
+        <AlertBanner variant="error" message={error} onRetry={loadScheduleData} />
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -415,15 +502,21 @@ export function TherapistSchedulePage() {
                       { value: '', label: 'Choose an appointment to edit...' },
                       ...appointments.map((appt) => ({
                         value: appt.id,
-                        label: `${appt.patient_name || 'Patient'} — ${new Date(
-                          appt.appointment_date
-                        ).toLocaleString()} (${appt.status})`,
+                        label: formatAppointmentOptionLabel(appt),
                       })),
                     ]}
                   />
 
                   {selectedAppointmentId && (
                     <form onSubmit={handleSaveReschedule} className="space-y-3 border-t border-slate-100 pt-3">
+                      {selectedAppointmentReadOnly && (
+                        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                          {selectedAppointment?.status === 'cancelled'
+                            ? 'Cancelled appointments cannot be reopened or modified. Schedule a new appointment above.'
+                            : 'Completed appointments without an active patient-therapist link are read-only.'}
+                        </p>
+                      )}
+
                       <InputField
                         id="edit-appt-datetime"
                         type="datetime-local"
@@ -435,6 +528,7 @@ export function TherapistSchedulePage() {
                             appointment_date: e.target.value,
                           }))
                         }
+                        disabled={selectedAppointmentReadOnly}
                         required
                       />
 
@@ -447,6 +541,7 @@ export function TherapistSchedulePage() {
                           onChange={(e) =>
                             setEditForm((prev) => ({ ...prev, session_mode: e.target.value }))
                           }
+                          disabled={selectedAppointmentReadOnly}
                           options={SESSION_MODES}
                         />
                         <InputField
@@ -457,7 +552,8 @@ export function TherapistSchedulePage() {
                           onChange={(e) =>
                             setEditForm((prev) => ({ ...prev, status: e.target.value }))
                           }
-                          options={APPOINTMENT_STATUSES}
+                          disabled={selectedAppointmentReadOnly || allowedEditStatuses.length <= 1}
+                          options={allowedEditStatuses}
                         />
                       </div>
 
@@ -469,6 +565,7 @@ export function TherapistSchedulePage() {
                         onChange={(e) =>
                           setEditForm((prev) => ({ ...prev, notes: e.target.value }))
                         }
+                        disabled={selectedAppointmentReadOnly}
                       />
 
                       <div className="flex justify-end gap-2">
@@ -485,7 +582,7 @@ export function TherapistSchedulePage() {
                           type="submit"
                           variant="teal"
                           size="sm"
-                          disabled={Boolean(updatingId)}
+                          disabled={Boolean(updatingId) || selectedAppointmentReadOnly}
                         >
                           {updatingId ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -534,16 +631,17 @@ export function TherapistSchedulePage() {
             role={ROLES.THERAPIST}
             onRefresh={isConfigured ? loadScheduleData : undefined}
             onUpdateStatus={handleQuickStatusUpdate}
+            onReschedule={(appt) => handleSelectForEdit(appt.id)}
             updatingId={updatingId}
             title="Your Clinical Appointments"
-            subtitle="Mark visits completed, cancel, or choose an appointment on the left to reschedule"
+            subtitle="Mark visits completed, cancel, or reschedule active appointments"
             emptyMessage="No appointments match the selected filter."
             action={
-              appointments.length > 0 && !selectedAppointmentId ? (
+              reschedulableAppointments.length > 0 && !selectedAppointmentId ? (
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => handleSelectForEdit(appointments[0].id)}
+                  onClick={() => handleSelectForEdit(reschedulableAppointments[0].id)}
                 >
                   <Edit3 className="h-3.5 w-3.5" />
                   Reschedule

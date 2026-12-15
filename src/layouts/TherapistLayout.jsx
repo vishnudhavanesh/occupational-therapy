@@ -87,10 +87,13 @@ const LICENSE_STATUS_CONFIG = {
 
 export function TherapistLayout() {
   const [caseloadQuery, setCaseloadQuery] = useState('')
-  const { verificationStatus } = useAuth()
+  const { verificationStatus, isConfigured } = useAuth()
+
+  const resolvedStatus = verificationStatus || VERIFICATION_STATUS.PENDING
+  const isVerified = !isConfigured || resolvedStatus === VERIFICATION_STATUS.VERIFIED
 
   const statusMeta =
-    LICENSE_STATUS_CONFIG[verificationStatus] ||
+    LICENSE_STATUS_CONFIG[resolvedStatus] ||
     LICENSE_STATUS_CONFIG[VERIFICATION_STATUS.PENDING]
   const StatusIcon = statusMeta.icon
 
@@ -151,9 +154,12 @@ export function TherapistLayout() {
         icon: Stethoscope,
       }}
       portalSubtitle="Caseload & clinical documentation"
-      topbarCenter={caseloadSearchBar}
+      topbarCenter={isVerified ? caseloadSearchBar : null}
       sidebarWidget={licenseStatusCard}
-      outletContext={{ caseloadQuery, setCaseloadQuery }}
+      outletContext={{
+        caseloadQuery: isVerified ? caseloadQuery : '',
+        setCaseloadQuery,
+      }}
       userFallback={{
         name: 'OT Clinician',
         subtitle: 'Therapist Workspace',

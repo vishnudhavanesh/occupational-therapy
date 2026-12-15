@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import {
-  AlertCircle,
   ArrowRight,
   Building2,
   ClipboardList,
@@ -13,6 +12,7 @@ import {
   Search,
   Users,
 } from 'lucide-react'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -25,6 +25,7 @@ import {
   ROUTES,
   VERIFICATION_STATUS,
 } from '../../lib/constants'
+import { formatDate } from '../../lib/formatters'
 import {
   getAssignedPatientsForTherapist,
   getAssignmentsForTherapist,
@@ -36,17 +37,6 @@ const RELATION_TONES = {
   completed: 'slate',
 }
 
-function formatDate(dateString) {
-  if (!dateString) return 'Not listed'
-  const dt = new Date(dateString)
-  if (Number.isNaN(dt.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(dt)
-}
-
 export function TherapistPatientsPage() {
   const { user, verificationStatus, isConfigured } = useAuth()
   const outletContext = useOutletContext()
@@ -55,7 +45,7 @@ export function TherapistPatientsPage() {
   const searchQuery = outletContext?.caseloadQuery ?? localSearchQuery
   const setSearchQuery = outletContext?.setCaseloadQuery ?? setLocalSearchQuery
 
-  const [statusFilter, setStatusFilter] = useState('All')
+  const [statusFilter, setStatusFilter] = useState('active')
   const [focusFilter, setFocusFilter] = useState('All')
 
   const [patients, setPatients] = useState([])
@@ -195,18 +185,7 @@ export function TherapistPatientsPage() {
       )}
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadPatients}>
-            Retry
-          </Button>
-        </div>
+        <AlertBanner variant="error" message={error} onRetry={loadPatients} />
       )}
 
       <Card>
@@ -226,6 +205,7 @@ export function TherapistPatientsPage() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search by patient name, email, focus area, or clinic..."
+                aria-label="Search assigned patients"
                 className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
             </div>
@@ -278,13 +258,25 @@ export function TherapistPatientsPage() {
               <p className="mt-3 text-sm font-semibold text-slate-800">
                 {patients.length === 0
                   ? 'No patients are currently assigned to your care team'
-                  : 'No assigned patients match your filters'}
+                  : statusFilter === 'active'
+                    ? 'No active patient relationships match your filters'
+                    : 'No assigned patients match your filters'}
               </p>
               <p className="mx-auto mt-1 max-w-md text-xs text-slate-500">
                 {patients.length === 0
                   ? 'Ask a platform administrator to create an active patient-therapist assignment in Admin Console -> Users.'
                   : 'Clear or adjust your search query, status, or focus filter to see all patients.'}
               </p>
+              {patients.length > 0 && statusFilter !== 'All' && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="mt-4"
+                  onClick={() => setStatusFilter('All')}
+                >
+                  Show All Relationships ({patients.length})
+                </Button>
+              )}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -294,12 +286,62 @@ export function TherapistPatientsPage() {
                   completed: 0,
                   total: 0,
                 }
+                const isActive = patient.is_active_relationship ?? patient.status === 'active'
+                const hasProfileAccess = patient.has_profile_access ?? Boolean(patient.patient)
+
+                if (!isActive && !hasProfileAccess) {
+                  return (
+                    <div
+                      key={patient.id}
+                      className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-slate-50/70 p-5"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <h3 className="font-display text-base font-semibold text-slate-700">
+                              {patient.full_name}
+                            </h3>
+                            <p className="mt-0.5 text-xs font-medium text-slate-500">
+                              Care relationship is {patient.status}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge tone="slate">
+                              <Lock className="h-3 w-3" />
+                              Restricted
+                            </Badge>
+                            <Badge tone={RELATION_TONES[patient.status] || 'slate'}>
+                              {patient.status}
+                            </Badge>
+                          </div>
+                        </div>
+                        <p className="rounded-xl border border-slate-200/80 bg-white/80 px-3 py-2 text-xs leading-relaxed text-slate-600">
+                          Clinical chart access is restricted under security policy because this
+                          care relationship is <strong>{patient.status}</strong> with no active or
+                          historical appointment record.
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-3 text-xs text-slate-500">
+                        <span>Assigned {formatDate(patient.assigned_at, 'Not listed')}</span>
+                        <span className="inline-flex items-center gap-1 font-medium text-slate-500">
+                          <Lock className="h-3.5 w-3.5" />
+                          Chart Unavailable
+                        </span>
+                      </div>
+                    </div>
+                  )
+                }
 
                 return (
                   <Link
                     key={patient.id}
                     to={`/therapist/patients/${patient.patient_id}`}
-                    className="group flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition-all hover:border-sky-300 hover:shadow-md"
+                    className={`group flex flex-col justify-between rounded-2xl border p-5 shadow-xs transition-all hover:shadow-md ${
+                      isActive
+                        ? 'border-slate-200/80 bg-white hover:border-sky-300'
+                        : 'border-amber-200/80 bg-amber-50/20 hover:border-amber-300'
+                    }`}
                   >
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-3">
@@ -315,6 +357,14 @@ export function TherapistPatientsPage() {
                           {patient.status}
                         </Badge>
                       </div>
+
+                      {!isActive && (
+                        <p className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-1.5 text-[11px] font-medium text-amber-900">
+                          {patient.status === 'paused'
+                            ? 'Paused care link — historical or appointment-scoped view'
+                            : 'Completed care link — historical or appointment-scoped view'}
+                        </p>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
                         {patient.email && (
@@ -353,11 +403,11 @@ export function TherapistPatientsPage() {
                           <strong className="text-emerald-700">{stats.completed}</strong> Completed
                         </span>
                         <span className="text-slate-400">
-                          Assigned {formatDate(patient.assigned_at)}
+                          Assigned {formatDate(patient.assigned_at, 'Not listed')}
                         </span>
                       </div>
                       <span className="inline-flex items-center gap-1 font-semibold text-sky-700 group-hover:translate-x-0.5 transition-transform">
-                        Open Patient Detail
+                        {isActive ? 'Open Patient Detail' : 'Open Historical Chart'}
                         <ArrowRight className="h-3.5 w-3.5" />
                       </span>
                     </div>

@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Activity,
@@ -5,12 +6,15 @@ import {
   ArrowRight,
   Bookmark,
   Clock,
+  Edit3,
   Eye,
   EyeOff,
   Loader2,
   PlayCircle,
   Repeat,
+  Trash2,
 } from 'lucide-react'
+import { formatDifficulty, isSafeHttpUrl } from '../../lib/formatters'
 import { Badge } from '../ui/Badge'
 import { Button } from '../ui/Button'
 import { Card } from '../ui/Card'
@@ -31,11 +35,6 @@ const CATEGORY_GRADIENTS = {
   'General Rehabilitation Exercises': 'from-slate-500/15 via-sky-500/10 to-slate-50',
 }
 
-function formatDifficulty(difficulty) {
-  if (!difficulty) return 'Beginner'
-  return difficulty.charAt(0).toUpperCase() + difficulty.slice(1)
-}
-
 export function ExerciseCard({
   exercise,
   bookmarked = false,
@@ -48,24 +47,36 @@ export function ExerciseCard({
   showPublishStatus = false,
   onTogglePublish,
   publishLoading = false,
+  onEdit,
+  onDelete,
+  deleteLoading = false,
   className = '',
 }) {
+  const [imgError, setImgError] = useState(false)
+
+  useEffect(() => {
+    setImgError(false)
+  }, [exercise?.thumbnail_url])
+
   if (!exercise) return null
 
   const difficultyTone = DIFFICULTY_TONES[exercise.difficulty] || 'slate'
   const visualGradient =
     CATEGORY_GRADIENTS[exercise.category] || CATEGORY_GRADIENTS['General Rehabilitation Exercises']
+  const safeThumbnailUrl =
+    !imgError && isSafeHttpUrl(exercise.thumbnail_url) ? exercise.thumbnail_url.trim() : null
 
   return (
     <Card hover className={`flex h-full flex-col overflow-hidden ${className}`}>
       {/* Visual / Thumbnail Header */}
       <div className={`relative h-36 w-full overflow-hidden bg-gradient-to-br ${visualGradient}`}>
-        {exercise.thumbnail_url ? (
+        {safeThumbnailUrl ? (
           <img
-            src={exercise.thumbnail_url}
+            src={safeThumbnailUrl}
             alt={`${exercise.title} demonstration preview`}
             className="h-full w-full object-cover"
             loading="lazy"
+            onError={() => setImgError(true)}
           />
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center px-4 text-center">
@@ -77,7 +88,7 @@ export function ExerciseCard({
               )}
             </div>
             <span className="mt-2 text-[11px] font-semibold tracking-wide text-slate-700 uppercase">
-              {exercise.video_url ? 'Demonstration Video Available' : 'Demonstration Content Placeholder'}
+              {exercise.video_url ? 'Demonstration Video Available' : 'Written Step-by-Step Guide'}
             </span>
           </div>
         )}
@@ -150,7 +161,7 @@ export function ExerciseCard({
 
         <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
           {detailTo ? (
-            <Link to={detailTo} className="flex-1">
+            <Link to={detailTo} className="min-w-[8rem] flex-1">
               <Button variant="primary" size="md" className="w-full">
                 View Details
                 <ArrowRight className="h-4 w-4" />
@@ -160,7 +171,7 @@ export function ExerciseCard({
             <Button
               variant="primary"
               size="md"
-              className="flex-1"
+              className="min-w-[8rem] flex-1"
               onClick={() => onViewDetails(exercise)}
             >
               View Details
@@ -178,7 +189,7 @@ export function ExerciseCard({
             <Button
               variant="secondary"
               size="md"
-              disabled={publishLoading}
+              disabled={publishLoading || deleteLoading}
               onClick={() => onTogglePublish(exercise)}
             >
               {publishLoading ? (
@@ -189,6 +200,37 @@ export function ExerciseCard({
                 <Eye className="h-4 w-4" />
               )}
               {exercise.is_published ? 'Unpublish' : 'Publish'}
+            </Button>
+          )}
+
+          {onEdit && (
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={deleteLoading}
+              onClick={() => onEdit(exercise)}
+              aria-label={`Edit ${exercise.title}`}
+            >
+              <Edit3 className="h-4 w-4" />
+              Edit
+            </Button>
+          )}
+
+          {onDelete && (
+            <Button
+              variant="ghost"
+              size="md"
+              disabled={deleteLoading || publishLoading}
+              onClick={() => onDelete(exercise)}
+              aria-label={`Delete ${exercise.title}`}
+              className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+            >
+              {deleteLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              Delete
             </Button>
           )}
         </div>

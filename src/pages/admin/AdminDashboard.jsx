@@ -11,6 +11,7 @@ import {
   Database,
   Dumbbell,
   Link2,
+  Loader2,
   Lock,
   Mail,
   Phone,
@@ -20,6 +21,7 @@ import {
   Users,
 } from 'lucide-react'
 import { NotificationsCard } from '../../components/rehab/NotificationsCard'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -27,16 +29,17 @@ import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { StatCard } from '../../components/ui/StatCard'
 import { useAuth } from '../../context/AuthContext'
-import { ROUTES, VERIFICATION_STATUS } from '../../lib/constants'
+import { ROLES, ROUTES, VERIFICATION_STATUS } from '../../lib/constants'
+import { formatDateTime } from '../../lib/formatters'
 import { adminGetActivitySummary } from '../../services/patientManagementService'
 import { profileService } from '../../services/profileService'
 
 const VERIFICATION_FILTERS = [
   { value: 'All', label: 'All' },
-  { value: VERIFICATION_STATUS.PENDING, label: 'pending' },
-  { value: VERIFICATION_STATUS.VERIFIED, label: 'verified' },
-  { value: VERIFICATION_STATUS.NEEDS_INFO, label: 'needs_info' },
-  { value: VERIFICATION_STATUS.REJECTED, label: 'rejected' },
+  { value: VERIFICATION_STATUS.PENDING, label: 'Pending' },
+  { value: VERIFICATION_STATUS.VERIFIED, label: 'Verified' },
+  { value: VERIFICATION_STATUS.NEEDS_INFO, label: 'Needs Info' },
+  { value: VERIFICATION_STATUS.REJECTED, label: 'Rejected' },
 ]
 
 const STATUS_TONE = {
@@ -77,19 +80,6 @@ const EMPTY_ACTIVITY = {
   appointments: 0,
 }
 
-function formatDateTime(dateString) {
-  if (!dateString) return 'Unknown date'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
-}
-
 export function AdminDashboard() {
   const { user, isConfigured } = useAuth()
   const [overview, setOverview] = useState(EMPTY_OVERVIEW)
@@ -100,8 +90,11 @@ export function AdminDashboard() {
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
   const [actionSuccess, setActionSuccess] = useState('')
+  const [notificationError, setNotificationError] = useState('')
   const [updatingTherapistId, setUpdatingTherapistId] = useState(null)
+  const [pendingConfirm, setPendingConfirm] = useState(null)
   const [markingReadId, setMarkingReadId] = useState(null)
+  const [bulkNotifLoading, setBulkNotifLoading] = useState(false)
 
   const loadAdminData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
@@ -113,6 +106,7 @@ export function AdminDashboard() {
 
     setLoading(true)
     setError('')
+    setNotificationError('')
     try {
       const [overviewData, activityData, adminNotifications] = await Promise.all([
         profileService.getAdminOverviewData(),
@@ -187,7 +181,13 @@ export function AdminDashboard() {
   async function handleUpdateVerification(therapist, nextStatus) {
     if (!therapist?.user_id || updatingTherapistId) return
 
+    if (therapist.profile?.role && therapist.profile.role !== ROLES.THERAPIST) {
+      setActionError('Only accounts with the therapist role can have license verification updated.')
+      return
+    }
+
     setUpdatingTherapistId(therapist.user_id)
+    setPendingConfirm(null)
     setActionError('')
     setActionSuccess('')
     try {
@@ -195,12 +195,14 @@ export function AdminDashboard() {
         therapistUserId: therapist.user_id,
         status: nextStatus,
       })
-      const [refreshedOverview, refreshedActivity] = await Promise.all([
+      const [refreshedOverview, refreshedActivity, refreshedNotifications] = await Promise.all([
         profileService.getAdminOverviewData(),
         adminGetActivitySummary(),
+        profileService.getNotificationsForUser(user.id),
       ])
       setOverview(refreshedOverview)
       setActivity(refreshedActivity)
+      setNotifications(refreshedNotifications)
       setActionSuccess(
         `Updated ${therapist.full_name || 'therapist'} verification status to "${nextStatus}".`
       )
@@ -214,18 +216,46 @@ export function AdminDashboard() {
   }
 
   async function handleMarkAsRead(notificationId) {
-    if (!notificationId || markingReadId) return
+    if (!notificationId || markingReadId || bulkNotifLoading) return
     setMarkingReadId(notificationId)
-    setActionError('')
+    setNotificationError('')
     try {
       const updated = await profileService.markNotificationAsRead(notificationId)
       setNotifications((prev) =>
         prev.map((item) => (item.id === notificationId ? { ...item, ...updated } : item))
       )
     } catch (err) {
-      setActionError(err?.message || 'Unable to mark notification as read.')
+      setNotificationError(err?.message || 'Unable to mark notification as read.')
     } finally {
       setMarkingReadId(null)
+    }
+  }
+
+  async function handleMarkAllRead() {
+    if (!user?.id || bulkNotifLoading) return
+    setBulkNotifLoading(true)
+    setNotificationError('')
+    try {
+      await profileService.markAllNotificationsAsRead(user.id)
+      setNotifications((prev) => prev.map((item) => ({ ...item, is_read: true })))
+    } catch (err) {
+      setNotificationError(err?.message || 'Unable to mark all notifications as read.')
+    } finally {
+      setBulkNotifLoading(false)
+    }
+  }
+
+  async function handleClearRead() {
+    if (!user?.id || bulkNotifLoading) return
+    setBulkNotifLoading(true)
+    setNotificationError('')
+    try {
+      await profileService.deleteReadNotifications(user.id)
+      setNotifications((prev) => prev.filter((item) => !item.is_read))
+    } catch (err) {
+      setNotificationError(err?.message || 'Unable to clear read notifications.')
+    } finally {
+      setBulkNotifLoading(false)
     }
   }
 
@@ -249,7 +279,7 @@ export function AdminDashboard() {
     },
     {
       label: 'Therapist License Verification Gate',
-      ready: true,
+      ready: isConfigured,
       detail: 'Admin RPC & therapist verification status enforcement active',
     },
   ]
@@ -288,7 +318,7 @@ export function AdminDashboard() {
       value: activity.appointments,
       detail: 'Telehealth & in-clinic visits',
       icon: CalendarClock,
-      to: ROUTES.ADMIN_USERS,
+      to: `${ROUTES.ADMIN_USERS}#appointments`,
     },
   ]
 
@@ -330,39 +360,28 @@ export function AdminDashboard() {
       />
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadAdminData}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            Retry
-          </Button>
-        </div>
+        <AlertBanner
+          variant="error"
+          message={error}
+          onRetry={loadAdminData}
+          retrying={loading}
+        />
       )}
 
       {actionError && (
-        <div
-          role="alert"
-          className="flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-          <span>{actionError}</span>
-        </div>
+        <AlertBanner
+          variant="error"
+          message={actionError}
+          onDismiss={() => setActionError('')}
+        />
       )}
 
       {actionSuccess && (
-        <div
-          role="status"
-          className="flex items-center gap-2.5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900"
-        >
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-          <span>{actionSuccess}</span>
-        </div>
+        <AlertBanner
+          variant="success"
+          message={actionSuccess}
+          onDismiss={() => setActionSuccess('')}
+        />
       )}
 
       {/* Primary KPI Row */}
@@ -569,57 +588,99 @@ export function AdminDashboard() {
                     </div>
 
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      {currentStatus !== VERIFICATION_STATUS.VERIFIED && (
-                        <Button
-                          variant="teal"
-                          size="sm"
-                          disabled={isUpdating}
-                          onClick={() =>
-                            handleUpdateVerification(item, VERIFICATION_STATUS.VERIFIED)
-                          }
-                        >
-                          {isUpdating ? (
-                            <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                          ) : null}
-                          Verify Therapist
-                        </Button>
-                      )}
-                      {currentStatus !== VERIFICATION_STATUS.NEEDS_INFO && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={isUpdating}
-                          onClick={() =>
-                            handleUpdateVerification(item, VERIFICATION_STATUS.NEEDS_INFO)
-                          }
-                        >
-                          Needs Info
-                        </Button>
-                      )}
-                      {currentStatus !== VERIFICATION_STATUS.REJECTED && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          disabled={isUpdating}
-                          className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
-                          onClick={() =>
-                            handleUpdateVerification(item, VERIFICATION_STATUS.REJECTED)
-                          }
-                        >
-                          Reject
-                        </Button>
-                      )}
-                      {currentStatus !== VERIFICATION_STATUS.PENDING && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={isUpdating}
-                          onClick={() =>
-                            handleUpdateVerification(item, VERIFICATION_STATUS.PENDING)
-                          }
-                        >
-                          Reset Pending
-                        </Button>
+                      {pendingConfirm?.userId === item.user_id ? (
+                        <>
+                          <span className="text-xs font-medium text-rose-800">
+                            Confirm {pendingConfirm.status.replace('_', ' ')}?
+                          </span>
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={isUpdating}
+                            className="bg-rose-600 hover:bg-rose-700"
+                            onClick={() =>
+                              handleUpdateVerification(item, pendingConfirm.status)
+                            }
+                          >
+                            {isUpdating ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : null}
+                            Confirm
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={isUpdating}
+                            onClick={() => setPendingConfirm(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          {currentStatus !== VERIFICATION_STATUS.VERIFIED && (
+                            <Button
+                              variant="teal"
+                              size="sm"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                handleUpdateVerification(item, VERIFICATION_STATUS.VERIFIED)
+                              }
+                            >
+                              {isUpdating ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : null}
+                              Verify Therapist
+                            </Button>
+                          )}
+                          {currentStatus !== VERIFICATION_STATUS.NEEDS_INFO && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={isUpdating}
+                              onClick={() =>
+                                handleUpdateVerification(item, VERIFICATION_STATUS.NEEDS_INFO)
+                              }
+                            >
+                              Needs Info
+                            </Button>
+                          )}
+                          {currentStatus !== VERIFICATION_STATUS.REJECTED && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={isUpdating}
+                              className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                              onClick={() =>
+                                setPendingConfirm({
+                                  userId: item.user_id,
+                                  status: VERIFICATION_STATUS.REJECTED,
+                                })
+                              }
+                            >
+                              Reject
+                            </Button>
+                          )}
+                          {currentStatus !== VERIFICATION_STATUS.PENDING && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={isUpdating}
+                              onClick={() => {
+                                if (currentStatus === VERIFICATION_STATUS.VERIFIED) {
+                                  setPendingConfirm({
+                                    userId: item.user_id,
+                                    status: VERIFICATION_STATUS.PENDING,
+                                  })
+                                } else {
+                                  handleUpdateVerification(item, VERIFICATION_STATUS.PENDING)
+                                }
+                              }}
+                            >
+                              Reset Pending
+                            </Button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -696,7 +757,12 @@ export function AdminDashboard() {
           <NotificationsCard
             notifications={notifications}
             loading={loading}
+            error={notificationError}
+            onRetry={isConfigured ? loadAdminData : undefined}
             onMarkAsRead={handleMarkAsRead}
+            onMarkAllRead={handleMarkAllRead}
+            onClearRead={handleClearRead}
+            bulkActionLoading={bulkNotifLoading}
             markingReadId={markingReadId}
             onRefresh={isConfigured ? loadAdminData : undefined}
             title="Admin Notifications"
@@ -743,11 +809,68 @@ export function AdminDashboard() {
         </div>
       </div>
 
-      <IntegrationBanner
-        mode="ai"
-        title="AI Governance & Audit Monitoring — Pending Integration"
-        description="Model usage audit trails, prompt safety guardrails, and clinical AI enablement toggles will be managed from this console once the AI backend service is connected."
-      />
+      <Card className="border-sky-200/80">
+        <CardHeader
+          title="Platform Governance & Safety Summary"
+          subtitle="Live credentialing, care relationship, and database security posture"
+          action={
+            <Badge tone={isConfigured ? 'emerald' : 'amber'}>
+              <ShieldCheck className="h-3 w-3" />
+              {isConfigured ? 'Governance Active' : 'Env Pending'}
+            </Badge>
+          }
+        />
+        <CardBody>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Clinician Verification Gate
+              </p>
+              <p className="font-display text-lg font-bold text-slate-900">
+                {counts.verifiedTherapists} Verified / {counts.pendingVerifications} Pending
+              </p>
+              <p className="text-xs text-slate-600">
+                {counts.needsInfoTherapists} awaiting details &bull; {counts.rejectedTherapists}{' '}
+                rejected. Only verified therapists can access assigned patient records.
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Active Care &amp; Visits
+              </p>
+              <p className="font-display text-lg font-bold text-slate-900">
+                {activity.activePatientTherapists} Active Links &bull; {activity.appointments}{' '}
+                Visits
+              </p>
+              <p className="text-xs text-slate-600">
+                Manage care links, platform appointments, and user roles in{' '}
+                <Link
+                  to={`${ROUTES.ADMIN_USERS}#appointments`}
+                  className="font-semibold text-sky-700 hover:underline"
+                >
+                  Users &amp; Appointments
+                </Link>
+                .
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                RLS &amp; Migration Readiness
+              </p>
+              <p className="font-display text-lg font-bold text-slate-900">
+                {isConfigured ? 'Client Enforced' : 'Awaiting Config'}
+              </p>
+              <p className="text-xs text-slate-600">
+                Admin RPCs (<code className="font-mono">admin_set_user_role</code>,{' '}
+                <code className="font-mono">admin_set_therapist_verification</code>) and Phase 3.1
+                RLS guards govern privileged actions.
+              </p>
+            </div>
+          </div>
+        </CardBody>
+      </Card>
     </div>
   )
 }

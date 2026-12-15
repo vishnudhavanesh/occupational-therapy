@@ -28,9 +28,21 @@ function normalizeExerciseRow(row) {
   }
 }
 
-function normalizeOptionalUrl(value) {
+function normalizeOptionalUrl(value, fieldLabel = 'URL') {
   const trimmed = typeof value === 'string' ? value.trim() : ''
-  return trimmed || null
+  if (!trimmed) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`${fieldLabel} must start with http:// or https://.`)
+    }
+    return parsed.toString()
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('must start with')) {
+      throw err
+    }
+    throw new Error(`Please enter a valid ${fieldLabel}.`)
+  }
 }
 
 function buildCreatePayload(payload = {}, createdBy) {
@@ -57,6 +69,9 @@ function buildCreatePayload(payload = {}, createdBy) {
   if (!Number.isFinite(repetitions) || repetitions <= 0) {
     throw new Error('Recommended repetitions must be greater than 0.')
   }
+  if (instructions.length === 0) {
+    throw new Error('At least one step-by-step instruction is required.')
+  }
   if (!precautions) {
     throw new Error('Safety precautions are required for every rehabilitation exercise.')
   }
@@ -70,8 +85,11 @@ function buildCreatePayload(payload = {}, createdBy) {
     repetitions: Math.round(repetitions),
     instructions,
     precautions,
-    video_url: normalizeOptionalUrl(payload.video_url ?? payload.videoUrl),
-    thumbnail_url: normalizeOptionalUrl(payload.thumbnail_url ?? payload.thumbnailUrl),
+    video_url: normalizeOptionalUrl(payload.video_url ?? payload.videoUrl, 'demonstration video URL'),
+    thumbnail_url: normalizeOptionalUrl(
+      payload.thumbnail_url ?? payload.thumbnailUrl,
+      'thumbnail image URL'
+    ),
     created_by: createdBy,
     is_published: Boolean(payload.is_published ?? payload.isPublished ?? false),
   }
@@ -199,7 +217,11 @@ export async function updateExercise(id, updates = {}) {
   }
 
   if (updates.instructions !== undefined) {
-    payload.instructions = normalizeInstructions(updates.instructions)
+    const normalized = normalizeInstructions(updates.instructions)
+    if (normalized.length === 0) {
+      throw new Error('At least one step-by-step instruction is required.')
+    }
+    payload.instructions = normalized
   }
 
   if (updates.precautions !== undefined) {
@@ -212,12 +234,12 @@ export async function updateExercise(id, updates = {}) {
 
   const videoUrl = updates.video_url ?? updates.videoUrl
   if (videoUrl !== undefined) {
-    payload.video_url = normalizeOptionalUrl(videoUrl)
+    payload.video_url = normalizeOptionalUrl(videoUrl, 'demonstration video URL')
   }
 
   const thumbnailUrl = updates.thumbnail_url ?? updates.thumbnailUrl
   if (thumbnailUrl !== undefined) {
-    payload.thumbnail_url = normalizeOptionalUrl(thumbnailUrl)
+    payload.thumbnail_url = normalizeOptionalUrl(thumbnailUrl, 'thumbnail image URL')
   }
 
   const isPublished = updates.is_published ?? updates.isPublished
@@ -234,9 +256,12 @@ export async function updateExercise(id, updates = {}) {
     .update(payload)
     .eq('id', id)
     .select(EXERCISE_COLUMNS)
-    .single()
+    .maybeSingle()
 
   if (error) throw error
+  if (!data) {
+    throw new Error('Exercise not found or you do not have permission to update it.')
+  }
   return normalizeExerciseRow(data)
 }
 
@@ -248,10 +273,39 @@ export async function toggleExercisePublished(id, isPublished) {
     .update({ is_published: Boolean(isPublished) })
     .eq('id', id)
     .select(EXERCISE_COLUMNS)
-    .single()
+    .maybeSingle()
 
   if (error) throw error
+  if (!data) {
+    throw new Error('Exercise not found or you do not have permission to change its publication status.')
+  }
   return normalizeExerciseRow(data)
+}
+
+export async function deleteExercise(exerciseId) {
+  if (!exerciseId) throw new Error('Exercise ID is required.')
+  const client = requireSupabase()
+  const { data, error } = await client
+    .from('exercises')
+    .delete()
+    .eq('id', exerciseId)
+    .select('id, title')
+    .maybeSingle()
+
+  if (error) {
+    if (error.code === '23503' || /foreign key/i.test(error.message || '')) {
+      throw new Error(
+        'This exercise cannot be deleted because it is already referenced by patient assignments, logged sessions, or progress logs. Unpublish it instead to remove it from active selection.'
+      )
+    }
+    throw error
+  }
+
+  if (!data) {
+    throw new Error('Exercise not found or you do not have permission to delete it.')
+  }
+
+  return data
 }
 
 export async function getMyBookmarkedExerciseIds(userId) {
@@ -299,6 +353,7 @@ export const exerciseService = {
   createExercise,
   updateExercise,
   toggleExercisePublished,
+  deleteExercise,
   getMyBookmarkedExerciseIds,
   toggleBookmark,
 }

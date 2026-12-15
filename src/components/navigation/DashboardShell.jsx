@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Home, LogIn, LogOut, Menu, X } from 'lucide-react'
 import { BrandLogo } from '../ui/BrandLogo'
@@ -52,6 +52,9 @@ export function DashboardShell({
 }) {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
+  const menuButtonRef = useRef(null)
+  const closeButtonRef = useRef(null)
+  const wasMobileOpenRef = useRef(false)
   const location = useLocation()
   const navigate = useNavigate()
   const { user, profile, signOut } = useAuth()
@@ -70,14 +73,32 @@ export function DashboardShell({
   }, [location.pathname])
 
   useEffect(() => {
-    if (!mobileOpen) return undefined
+    if (!mobileOpen) {
+      if (wasMobileOpenRef.current) {
+        wasMobileOpenRef.current = false
+        menuButtonRef.current?.focus()
+      }
+      return undefined
+    }
+
+    wasMobileOpenRef.current = true
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const focusTimer = window.setTimeout(() => {
+      closeButtonRef.current?.focus()
+    }, 0)
+
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
         setMobileOpen(false)
       }
     }
     window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    return () => {
+      window.clearTimeout(focusTimer)
+      window.removeEventListener('keydown', handleKeyDown)
+      document.body.style.overflow = prevOverflow
+    }
   }, [mobileOpen])
 
   const handleSignOut = async () => {
@@ -88,6 +109,8 @@ export function DashboardShell({
     setSigningOut(true)
     try {
       await signOut()
+    } catch {
+      // AuthContext clears local session state even if remote signOut fails.
     } finally {
       setSigningOut(false)
       navigate(ROUTES.LOGIN, { replace: true })
@@ -99,12 +122,14 @@ export function DashboardShell({
       <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
         <Link
           to={ROUTES.HOME}
+          aria-label="RehabCare Home"
           className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
         >
           <BrandLogo showTagline />
         </Link>
         {isMobile && (
           <button
+            ref={closeButtonRef}
             type="button"
             onClick={() => setMobileOpen(false)}
             aria-label="Close navigation menu"
@@ -212,6 +237,13 @@ export function DashboardShell({
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg focus:outline-none"
+      >
+        Skip to main content
+      </a>
+
       {/* Desktop Sidebar */}
       <aside className="hidden lg:fixed lg:inset-y-0 lg:left-0 lg:z-30 lg:block lg:w-64 lg:border-r lg:border-slate-200/80">
         {renderSidebarContent(false)}
@@ -244,17 +276,22 @@ export function DashboardShell({
           <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <button
+                ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileOpen(true)}
                 aria-label="Open navigation menu"
                 aria-expanded={mobileOpen}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 lg:hidden"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 lg:hidden"
               >
                 <Menu className="h-5 w-5" />
               </button>
 
               <div className="lg:hidden">
-                <Link to={ROUTES.HOME} className="inline-flex items-center">
+                <Link
+                  to={ROUTES.HOME}
+                  aria-label="RehabCare Home"
+                  className="inline-flex items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+                >
                   <BrandLogo />
                 </Link>
               </div>
@@ -333,7 +370,7 @@ export function DashboardShell({
           )}
         </header>
 
-        <main className="flex-1">
+        <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
           <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
             {children || <Outlet context={outletContext} />}
           </div>

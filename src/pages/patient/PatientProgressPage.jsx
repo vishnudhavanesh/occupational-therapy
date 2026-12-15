@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Activity,
-  AlertCircle,
   ArrowRight,
   Calendar,
   CalendarDays,
@@ -15,6 +14,7 @@ import {
   TrendingUp,
 } from 'lucide-react'
 import { ProgressChartsPanel } from '../../components/rehab/ProgressChartsPanel'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -22,6 +22,7 @@ import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { useAuth } from '../../context/AuthContext'
 import { ROUTES } from '../../lib/constants'
+import { formatDateTime as formatSharedDateTime, formatDifficulty as formatSharedDifficulty } from '../../lib/formatters'
 import {
   getAssignmentsForPatient,
   getExerciseSessionsForPatient,
@@ -30,21 +31,11 @@ import {
 } from '../../services/patientManagementService'
 
 function formatDateTime(dateString) {
-  if (!dateString) return 'Date unavailable'
-  const date = new Date(dateString)
-  if (Number.isNaN(date.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date)
+  return formatSharedDateTime(dateString, 'Date unavailable')
 }
 
 function formatDifficulty(value) {
-  if (!value) return 'Standard'
-  return value.charAt(0).toUpperCase() + value.slice(1)
+  return formatSharedDifficulty(value, 'Standard')
 }
 
 export function PatientProgressPage() {
@@ -142,21 +133,12 @@ export function PatientProgressPage() {
         />
       )}
 
-      {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3.5 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-5 w-5 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="md" onClick={loadProgressData}>
-            <RefreshCw className="h-4 w-4" />
-            Retry
-          </Button>
-        </div>
-      )}
+      <AlertBanner
+        variant="error"
+        message={error}
+        onRetry={loadProgressData}
+        retrying={loading}
+      />
 
       {loading ? (
         <div className="flex items-center justify-center gap-2.5 rounded-2xl border border-slate-200/80 bg-white py-16 text-sm text-slate-600">

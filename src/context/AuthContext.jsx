@@ -14,6 +14,103 @@ import { profileService } from '../services/profileService'
 
 const AuthContext = createContext(null)
 
+const RECOVERY_SESSION_KEY = 'rehabcare_recovery_user_id'
+const RECOVERY_RESOLVED_KEY = 'rehabcare_recovery_resolved'
+
+function getStoredRecoveryUserId() {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.sessionStorage.getItem(RECOVERY_SESSION_KEY)
+  } catch {
+    return null
+  }
+}
+
+function setStoredRecoveryUserId(userId) {
+  if (typeof window === 'undefined' || !userId) return
+  try {
+    window.sessionStorage.setItem(RECOVERY_SESSION_KEY, userId)
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+}
+
+function clearStoredRecoveryUserId() {
+  if (typeof window === 'undefined') return
+  try {
+    window.sessionStorage.removeItem(RECOVERY_SESSION_KEY)
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+}
+
+function getResolvedRecoveryMarker(userId) {
+  if (typeof window === 'undefined' || !userId) return null
+  try {
+    const raw = window.localStorage.getItem(RECOVERY_RESOLVED_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    return parsed?.userId === userId ? parsed?.claimTs ?? null : null
+  } catch {
+    return null
+  }
+}
+
+function setResolvedRecoveryMarker(userId, claimTs) {
+  if (typeof window === 'undefined' || !userId || !claimTs) return
+  try {
+    window.localStorage.setItem(
+      RECOVERY_RESOLVED_KEY,
+      JSON.stringify({ userId, claimTs })
+    )
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+}
+
+function clearResolvedRecoveryMarker() {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.removeItem(RECOVERY_RESOLVED_KEY)
+  } catch {
+    // Ignore storage access errors in restricted environments.
+  }
+}
+
+function decodeJwtPayload(token) {
+  if (typeof token !== 'string') return null
+  const parts = token.split('.')
+  if (parts.length !== 3) return null
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=')
+    return JSON.parse(atob(padded))
+  } catch {
+    return null
+  }
+}
+
+function getRecoveryClaimTimestamp(session) {
+  const payload = decodeJwtPayload(session?.access_token)
+  if (!payload || !Array.isArray(payload.amr)) return null
+  const hasPasswordMethod = payload.amr.some((entry) => entry?.method === 'password')
+  if (hasPasswordMethod) return null
+  const recoveryEntry = payload.amr.find((entry) => entry?.method === 'recovery')
+  if (!recoveryEntry) return null
+  return String(recoveryEntry.timestamp ?? payload.iat ?? 'active')
+}
+
+function detectRecoveryFromSession(session) {
+  const userId = session?.user?.id ?? null
+  if (!userId) return false
+  if (getStoredRecoveryUserId() === userId) return true
+  const claimTs = getRecoveryClaimTimestamp(session)
+  if (!claimTs) return false
+  if (getResolvedRecoveryMarker(userId) === claimTs) return false
+  setStoredRecoveryUserId(userId)
+  return true
+}
+
 async function fetchRoleSpecificProfile(userId, role) {
   if (role === ROLES.PATIENT) {
     return profileService.getMyPatientProfile(userId)
@@ -35,6 +132,10 @@ export function AuthProvider({ children }) {
 
   const loadedUserIdRef = useRef(null)
   const requestSeqRef = useRef(0)
+  const sessionRef = useRef(null)
+  const isRecoveryModeRef = useRef(false)
+  sessionRef.current = session
+  isRecoveryModeRef.current = isRecoveryMode
 
   const loadUserProfile = useCallback(async (userId) => {
     const requestId = ++requestSeqRef.current
@@ -109,9 +210,14 @@ export function AuthProvider({ children }) {
       .then((initialSession) => {
         if (!active) return
         setSession(initialSession)
+        if (detectRecoveryFromSession(initialSession)) {
+          setIsRecoveryMode(true)
+        }
         if (initialSession?.user?.id) {
           setProfileLoading(true)
           setProfileError(null)
+        } else {
+          setProfileLoading(false)
         }
       })
       .catch(() => {
@@ -129,9 +235,18 @@ export function AuthProvider({ children }) {
       if (!active) return
 
       if (event === 'PASSWORD_RECOVERY') {
+        const recoveryUserId = nextSession?.user?.id ?? null
+        clearResolvedRecoveryMarker()
+        if (recoveryUserId) {
+          setStoredRecoveryUserId(recoveryUserId)
+        }
         setIsRecoveryMode(true)
       } else if (event === 'SIGNED_OUT') {
+        clearStoredRecoveryUserId()
+        clearResolvedRecoveryMarker()
         setIsRecoveryMode(false)
+      } else if (detectRecoveryFromSession(nextSession)) {
+        setIsRecoveryMode(true)
       }
 
       setSession(nextSession)
@@ -182,25 +297,69 @@ export function AuthProvider({ children }) {
   )
 
   const clearRecoveryMode = useCallback(() => {
+    const activeSession = sessionRef.current
+    const userId = activeSession?.user?.id ?? null
+    const claimTs = getRecoveryClaimTimestamp(activeSession)
+    clearStoredRecoveryUserId()
+    if (userId && claimTs) {
+      setResolvedRecoveryMarker(userId, claimTs)
+    }
     setIsRecoveryMode(false)
+  }, [])
+
+  const signIn = useCallback(async (credentials) => {
+    const data = await authService.signIn(credentials)
+    clearStoredRecoveryUserId()
+    clearResolvedRecoveryMarker()
+    setIsRecoveryMode(false)
+    return data
   }, [])
 
   const signOut = useCallback(async () => {
-    await authService.signOut()
-    requestSeqRef.current += 1
-    loadedUserIdRef.current = null
-    setSession(null)
-    setProfile(null)
-    setRoleProfile(null)
-    setProfileError(null)
-    setProfileLoading(false)
-    setIsRecoveryMode(false)
+    try {
+      await authService.signOut()
+    } catch {
+      // Always clear local auth state even if remote sign-out fails.
+    } finally {
+      requestSeqRef.current += 1
+      loadedUserIdRef.current = null
+      clearStoredRecoveryUserId()
+      clearResolvedRecoveryMarker()
+      setSession(null)
+      setProfile(null)
+      setRoleProfile(null)
+      setProfileError(null)
+      setProfileLoading(false)
+      setIsRecoveryMode(false)
+    }
   }, [])
 
   const updatePassword = useCallback(async (newPassword) => {
-    const result = await authService.updatePassword(newPassword)
-    setIsRecoveryMode(false)
-    return result
+    const activeSession = sessionRef.current
+    const userId = activeSession?.user?.id ?? null
+    const claimTs = getRecoveryClaimTimestamp(activeSession)
+    const wasInRecovery = isRecoveryModeRef.current
+
+    clearStoredRecoveryUserId()
+    if (userId && claimTs) {
+      setResolvedRecoveryMarker(userId, claimTs)
+    }
+
+    try {
+      const result = await authService.updatePassword(newPassword)
+      const updatedUserId = result?.user?.id ?? userId
+      if (updatedUserId && claimTs) {
+        setResolvedRecoveryMarker(updatedUserId, claimTs)
+      }
+      setIsRecoveryMode(false)
+      return result
+    } catch (err) {
+      if (wasInRecovery && userId) {
+        setStoredRecoveryUserId(userId)
+        clearResolvedRecoveryMarker()
+      }
+      throw err
+    }
   }, [])
 
   const value = useMemo(() => {
@@ -221,11 +380,12 @@ export function AuthProvider({ children }) {
       profileError,
       isRecoveryMode,
       isConfigured: isSupabaseConfigured,
-      signIn: authService.signIn,
+      signIn,
       signUpPatient: authService.signUpPatient,
       signUpTherapist: authService.signUpTherapist,
       signOut,
       resetPasswordForEmail: authService.resetPasswordForEmail,
+      resendConfirmationEmail: authService.resendConfirmationEmail,
       updatePassword,
       refreshProfile,
       clearRecoveryMode,
@@ -238,6 +398,7 @@ export function AuthProvider({ children }) {
     profileLoading,
     profileError,
     isRecoveryMode,
+    signIn,
     signOut,
     updatePassword,
     refreshProfile,

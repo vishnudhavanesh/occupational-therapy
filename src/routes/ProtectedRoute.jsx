@@ -19,6 +19,7 @@ export function ProtectedRoute({ allowedRoles }) {
     loading,
     profileLoading,
     profileError,
+    isRecoveryMode,
     isConfigured,
     refreshProfile,
     signOut,
@@ -28,7 +29,7 @@ export function ProtectedRoute({ allowedRoles }) {
     return <Outlet />
   }
 
-  if (loading || (user && profileLoading)) {
+  if (loading || (user && !isRecoveryMode && profileLoading)) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 px-4">
         <div className="flex flex-col items-center gap-4 rounded-2xl border border-slate-200/80 bg-white px-8 py-7 text-center shadow-sm">
@@ -44,6 +45,10 @@ export function ProtectedRoute({ allowedRoles }) {
 
   if (!user) {
     return <Navigate to={ROUTES.LOGIN} state={{ from: location }} replace />
+  }
+
+  if (isRecoveryMode) {
+    return <Navigate to={ROUTES.RESET_PASSWORD} replace />
   }
 
   if (user && !profile) {

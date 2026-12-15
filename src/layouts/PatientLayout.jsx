@@ -43,11 +43,11 @@ export function PatientLayout() {
         </span>
         <div>
           <p className="font-display text-xs font-semibold text-slate-900">
-            Need Help? Contact Care Team
+            Care Team &amp; Visits
           </p>
           <p className="mt-1 text-[11px] leading-relaxed text-slate-600">
-            Questions about an exercise or pain level? Reach your occupational therapist before
-            your next check-in.
+            Questions about an exercise or pain level? Check your upcoming OT appointments and
+            session notes.
           </p>
         </div>
       </div>
@@ -55,7 +55,7 @@ export function PatientLayout() {
         to={ROUTES.PATIENT_SESSIONS}
         className="mt-3 inline-flex w-full items-center justify-center rounded-xl border border-teal-200 bg-white px-3 py-1.5 text-xs font-semibold text-teal-700 transition-colors hover:bg-teal-600 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500"
       >
-        Message Care Coordinator
+        View Sessions &amp; Appointments
       </Link>
     </div>
   )

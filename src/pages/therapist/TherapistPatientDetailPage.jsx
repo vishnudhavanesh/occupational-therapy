@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   Activity,
-  AlertCircle,
   ArrowLeft,
   Building2,
   Calendar,
@@ -23,6 +22,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { ProgressChartsPanel } from '../../components/rehab/ProgressChartsPanel'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -37,6 +37,7 @@ import {
   ROUTES,
   VERIFICATION_STATUS,
 } from '../../lib/constants'
+import { formatDate, formatDateTime } from '../../lib/formatters'
 import { listExercises } from '../../services/exerciseService'
 import {
   cancelExerciseAssignment,
@@ -60,41 +61,24 @@ const SESSION_STATUS_TONES = {
   'Stopped Early': 'amber',
 }
 
+function isValidDateString(value) {
+  if (!value || typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const dt = new Date(y, m - 1, d)
+  return (
+    !Number.isNaN(dt.getTime()) &&
+    dt.getFullYear() === y &&
+    dt.getMonth() === m - 1 &&
+    dt.getDate() === d
+  )
+}
+
 function getTodayDateString() {
   const now = new Date()
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
-}
-
-function formatDate(dateString) {
-  if (!dateString) return 'Not provided'
-  const dt = /^\d{4}-\d{2}-\d{2}$/.test(dateString)
-    ? (() => {
-        const [y, m, d] = dateString.split('-').map(Number)
-        return new Date(y, m - 1, d)
-      })()
-    : new Date(dateString)
-  if (Number.isNaN(dt.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(dt)
-}
-
-function formatDateTime(dateString) {
-  if (!dateString) return 'Unknown'
-  const dt = new Date(dateString)
-  if (Number.isNaN(dt.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(dt)
 }
 
 export function TherapistPatientDetailPage() {
@@ -150,7 +134,7 @@ export function TherapistPatientDetailPage() {
     setError('')
     try {
       const [clinicalData, exercisesData] = await Promise.all([
-        getPatientClinicalSummaryForTherapist(patientId),
+        getPatientClinicalSummaryForTherapist(patientId, user.id),
         listExercises({ includeUnpublished: false }),
       ])
 
@@ -212,6 +196,19 @@ export function TherapistPatientDetailPage() {
     event.preventDefault()
     if (!patientId || savingNotes) return
 
+    if (!canWriteClinical) {
+      setNotesError(
+        'Clinical notes are read-only because this care relationship is not active and has no scheduled appointment.'
+      )
+      return
+    }
+    if (!clinicalProfile) {
+      setNotesError(
+        'This patient does not have an initialized clinical profile record yet.'
+      )
+      return
+    }
+
     setSavingNotes(true)
     setNotesError('')
     setNotesSuccess('')
@@ -233,6 +230,32 @@ export function TherapistPatientDetailPage() {
     event.preventDefault()
     if (!user?.id || !patientId || assigning) return
 
+    if (!canWriteClinical) {
+      setAssignError(
+        'Exercise prescribing is locked because this patient does not have an active care relationship or scheduled appointment.'
+      )
+      return
+    }
+
+    const reps = Number(assignForm.target_repetitions)
+    const duration = Number(assignForm.target_duration)
+    if (!assignForm.exercise_id) {
+      setAssignError('Please select a published exercise.')
+      return
+    }
+    if (!Number.isFinite(reps) || reps <= 0 || reps > 500) {
+      setAssignError('Target repetitions must be between 1 and 500.')
+      return
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 180) {
+      setAssignError('Target duration must be between 1 and 180 minutes.')
+      return
+    }
+    if (!isValidDateString(assignForm.scheduled_date)) {
+      setAssignError('Please choose a valid scheduled date.')
+      return
+    }
+
     setAssigning(true)
     setAssignError('')
     setAssignSuccess('')
@@ -241,8 +264,8 @@ export function TherapistPatientDetailPage() {
         patient_id: patientId,
         therapist_id: user.id,
         exercise_id: assignForm.exercise_id,
-        target_repetitions: Number(assignForm.target_repetitions),
-        target_duration: Number(assignForm.target_duration),
+        target_repetitions: Math.round(reps),
+        target_duration: Math.round(duration),
         scheduled_date: assignForm.scheduled_date,
         instructions: assignForm.instructions,
       })
@@ -257,6 +280,7 @@ export function TherapistPatientDetailPage() {
   }
 
   function startEditingAssignment(assignment) {
+    if (!canWriteClinical) return
     setEditingAssignmentId(assignment.id)
     setAssignmentActionError('')
     setEditForm({
@@ -269,13 +293,29 @@ export function TherapistPatientDetailPage() {
   }
 
   async function handleSaveAssignmentEdit(assignmentId) {
-    if (!assignmentId || updatingAssignmentId) return
+    if (!assignmentId || updatingAssignmentId || !canWriteClinical) return
+
+    const reps = Number(editForm.target_repetitions)
+    const duration = Number(editForm.target_duration)
+    if (!Number.isFinite(reps) || reps <= 0 || reps > 500) {
+      setAssignmentActionError('Target repetitions must be between 1 and 500.')
+      return
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 180) {
+      setAssignmentActionError('Target duration must be between 1 and 180 minutes.')
+      return
+    }
+    if (!isValidDateString(editForm.scheduled_date)) {
+      setAssignmentActionError('Please enter a valid scheduled date.')
+      return
+    }
+
     setUpdatingAssignmentId(assignmentId)
     setAssignmentActionError('')
     try {
       await updateExerciseAssignment(assignmentId, {
-        target_repetitions: Number(editForm.target_repetitions),
-        target_duration: Number(editForm.target_duration),
+        target_repetitions: Math.round(reps),
+        target_duration: Math.round(duration),
         scheduled_date: editForm.scheduled_date,
         status: editForm.status,
         instructions: editForm.instructions,
@@ -290,7 +330,7 @@ export function TherapistPatientDetailPage() {
   }
 
   async function handleQuickStatusChange(assignmentId, nextStatus) {
-    if (!assignmentId || updatingAssignmentId) return
+    if (!assignmentId || updatingAssignmentId || !canWriteClinical) return
     setUpdatingAssignmentId(assignmentId)
     setAssignmentActionError('')
     try {
@@ -353,6 +393,8 @@ export function TherapistPatientDetailPage() {
 
   const patientProfile = summary?.profile
   const clinicalProfile = summary?.patientProfile
+  const relationshipStatus = summary?.relationshipStatus ?? null
+  const canWriteClinical = summary?.canWriteClinical ?? false
   const assignments = summary?.assignments ?? []
   const sessions = summary?.sessions ?? []
   const progressRows = summary?.progress ?? []
@@ -376,18 +418,7 @@ export function TherapistPatientDetailPage() {
       </div>
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadPatientDetail}>
-            Retry
-          </Button>
-        </div>
+        <AlertBanner variant="error" message={error} onRetry={loadPatientDetail} />
       )}
 
       {loading && !summary ? (
@@ -400,11 +431,14 @@ export function TherapistPatientDetailPage() {
           <CardBody className="py-12 text-center">
             <User className="mx-auto h-8 w-8 text-slate-300" />
             <p className="mt-2 text-base font-semibold text-slate-900">
-              Patient profile unavailable
+              {relationshipStatus === 'paused' || relationshipStatus === 'completed'
+                ? `Patient chart restricted (${relationshipStatus} relationship)`
+                : 'Patient profile unavailable'}
             </p>
-            <p className="mt-1 text-xs text-slate-500">
-              You may not have an active care relationship with this patient in{' '}
-              <code className="font-mono">patient_therapists</code>.
+            <p className="mx-auto mt-1 max-w-md text-xs text-slate-500">
+              {relationshipStatus === 'paused' || relationshipStatus === 'completed'
+                ? `This care relationship is marked "${relationshipStatus}" with no active or completed appointment granting chart access.`
+                : 'You may not have an active care relationship or appointment with this patient.'}
             </p>
           </CardBody>
         </Card>
@@ -415,16 +449,44 @@ export function TherapistPatientDetailPage() {
             subtitle={clinicalProfile?.rehab_focus || 'Occupational Therapy Rehabilitation Patient'}
             action={
               <div className="flex flex-wrap items-center gap-2">
-                <Badge tone="teal">Active Care Plan</Badge>
-                <Link to={`${ROUTES.THERAPIST_PLANS}?patientId=${patientId}`}>
-                  <Button variant="primary" size="md">
-                    <ClipboardList className="h-4 w-4" />
-                    Full Care Plan Library
-                  </Button>
-                </Link>
+                {canWriteClinical ? (
+                  <Badge tone={relationshipStatus === 'active' ? 'teal' : 'blue'}>
+                    {relationshipStatus === 'active'
+                      ? 'Active Care Plan'
+                      : 'Appointment-Scoped Access'}
+                  </Badge>
+                ) : (
+                  <Badge tone="amber">
+                    <Lock className="h-3 w-3" />
+                    Read-Only ({relationshipStatus || 'historical'})
+                  </Badge>
+                )}
+                {canWriteClinical && (
+                  <Link to={`${ROUTES.THERAPIST_PLANS}?patientId=${patientId}`}>
+                    <Button variant="primary" size="md">
+                      <ClipboardList className="h-4 w-4" />
+                      Full Care Plan Library
+                    </Button>
+                  </Link>
+                )}
               </div>
             }
           />
+
+          {!canWriteClinical && (
+            <div
+              role="status"
+              className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-950"
+            >
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <span>
+                <strong>Historical Read-Only View:</strong> This care relationship is{' '}
+                <strong>{relationshipStatus || 'inactive'}</strong> and has no scheduled or
+                rescheduled appointment. Clinical notes, new prescriptions, and assignment updates
+                are disabled.
+              </span>
+            </div>
+          )}
 
           {/* KPI Summary */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -487,7 +549,7 @@ export function TherapistPatientDetailPage() {
                     </p>
                     <p className="mt-1 flex items-center gap-1.5 text-xs font-medium text-slate-800">
                       <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                      DOB: {formatDate(clinicalProfile?.date_of_birth)}
+                      DOB: {formatDate(clinicalProfile?.date_of_birth, 'Not provided')}
                     </p>
                     <p className="mt-1 text-xs text-slate-600">
                       Emergency: {clinicalProfile?.emergency_contact || 'Not listed'}
@@ -509,6 +571,13 @@ export function TherapistPatientDetailPage() {
                   onSubmit={handleSaveClinicalNotes}
                   className="space-y-4 border-t border-slate-100 pt-4"
                 >
+                  {canWriteClinical && !clinicalProfile && (
+                    <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      This patient has not initialized their patient profile record yet. Clinical
+                      notes cannot be saved until the patient profile exists.
+                    </p>
+                  )}
+
                   <InputField
                     id="therapist-patient-rehab-focus"
                     as="select"
@@ -518,6 +587,7 @@ export function TherapistPatientDetailPage() {
                       setRehabFocus(e.target.value)
                       setNotesSuccess('')
                     }}
+                    disabled={!canWriteClinical || !clinicalProfile || savingNotes}
                     options={focusOptions.map((area) => ({
                       value: area,
                       label: area || 'Select focus area...',
@@ -533,6 +603,7 @@ export function TherapistPatientDetailPage() {
                       setRehabNotes(e.target.value)
                       setNotesSuccess('')
                     }}
+                    disabled={!canWriteClinical || !clinicalProfile || savingNotes}
                     placeholder="Document rehabilitation goals, precautions, and home program adjustments..."
                     helper="Therapist updates are scoped strictly to rehab_focus and rehabilitation_notes."
                   />
@@ -549,7 +620,12 @@ export function TherapistPatientDetailPage() {
                   )}
 
                   <div className="flex justify-end">
-                    <Button type="submit" variant="primary" size="md" disabled={savingNotes}>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="md"
+                      disabled={!canWriteClinical || !clinicalProfile || savingNotes}
+                    >
                       {savingNotes ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
@@ -569,7 +645,18 @@ export function TherapistPatientDetailPage() {
                 subtitle="Prescribe a published exercise directly to this patient"
               />
               <CardBody>
-                {publishedExercises.length === 0 ? (
+                {!canWriteClinical ? (
+                  <div className="rounded-xl border border-dashed border-amber-200 bg-amber-50/50 px-4 py-8 text-center">
+                    <Lock className="mx-auto h-6 w-6 text-amber-600" />
+                    <p className="mt-2 text-sm font-medium text-amber-950">
+                      Exercise Prescriptions Locked
+                    </p>
+                    <p className="mt-1 text-xs text-amber-800">
+                      Prescribing new exercises requires an active care relationship or a scheduled
+                      appointment with this patient.
+                    </p>
+                  </div>
+                ) : publishedExercises.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center">
                     <p className="text-sm font-medium text-slate-700">
                       No published exercises available
@@ -758,41 +845,43 @@ export function TherapistPatientDetailPage() {
                             )}
                           </div>
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
-                            {!isEditing && (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                disabled={isUpdating}
-                                onClick={() => startEditingAssignment(item)}
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                                Edit
-                              </Button>
-                            )}
-                            {item.status !== 'Completed' && item.status !== 'Cancelled' && (
-                              <Button
-                                variant="soft"
-                                size="sm"
-                                disabled={isUpdating}
-                                onClick={() => handleQuickStatusChange(item.id, 'Completed')}
-                              >
-                                Mark Completed
-                              </Button>
-                            )}
-                            {item.status !== 'Cancelled' && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={isUpdating}
-                                className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
-                                onClick={() => handleQuickStatusChange(item.id, 'Cancelled')}
-                              >
-                                <XCircle className="h-3.5 w-3.5" />
-                                Cancel
-                              </Button>
-                            )}
-                          </div>
+                          {canWriteClinical && (
+                            <div className="flex shrink-0 flex-wrap items-center gap-2">
+                              {!isEditing && (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  disabled={isUpdating}
+                                  onClick={() => startEditingAssignment(item)}
+                                >
+                                  <Edit3 className="h-3.5 w-3.5" />
+                                  Edit
+                                </Button>
+                              )}
+                              {item.status !== 'Completed' && item.status !== 'Cancelled' && (
+                                <Button
+                                  variant="soft"
+                                  size="sm"
+                                  disabled={isUpdating}
+                                  onClick={() => handleQuickStatusChange(item.id, 'Completed')}
+                                >
+                                  Mark Completed
+                                </Button>
+                              )}
+                              {item.status !== 'Cancelled' && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={isUpdating}
+                                  className="text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                                  onClick={() => handleQuickStatusChange(item.id, 'Cancelled')}
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                  Cancel
+                                </Button>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {isEditing && (
@@ -924,7 +1013,7 @@ export function TherapistPatientDetailPage() {
                           </p>
                           <p className="text-xs text-slate-500">
                             {session.exercise?.category || 'General'} • Logged{' '}
-                            {formatDateTime(session.completed_at)}
+                            {formatDateTime(session.completed_at, 'Unknown')}
                           </p>
                         </div>
                         <Badge tone={SESSION_STATUS_TONES[session.completion_status] || 'slate'}>

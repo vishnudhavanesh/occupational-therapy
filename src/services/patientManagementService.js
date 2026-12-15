@@ -26,6 +26,8 @@ const APPOINTMENT_COLUMNS =
 const VALID_ASSIGNMENT_STATUSES = new Set(ASSIGNMENT_STATUSES)
 const VALID_SESSION_STATUSES = new Set(SESSION_COMPLETION_STATUSES)
 const VALID_RELATION_STATUSES = new Set(PATIENT_THERAPIST_STATUSES)
+const VALID_APPOINTMENT_STATUSES = new Set(['scheduled', 'completed', 'cancelled', 'rescheduled'])
+const VALID_SESSION_MODES = new Set(['telehealth', 'in_person'])
 
 function formatLocalDateKey(dateInput) {
   const date = dateInput instanceof Date ? dateInput : new Date(dateInput)
@@ -52,10 +54,31 @@ function parseDateSafe(value) {
   if (!value) return null
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const [y, m, d] = value.split('-').map(Number)
-    return new Date(y, m - 1, d)
+    const dt = new Date(y, m - 1, d)
+    if (
+      Number.isNaN(dt.getTime()) ||
+      dt.getFullYear() !== y ||
+      dt.getMonth() !== m - 1 ||
+      dt.getDate() !== d
+    ) {
+      return null
+    }
+    return dt
   }
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
+}
+
+function parseIsoDateTimeSafe(value) {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+function normalizeOptionalText(value) {
+  if (value === null || value === undefined) return null
+  const trimmed = String(value).trim()
+  return trimmed.length > 0 ? trimmed : null
 }
 
 async function fetchProfileMap(client, userIds, columns = 'id, full_name, email, phone, role') {
@@ -283,6 +306,62 @@ export function summarizePatientMetrics(assignments = [], sessions = [], progres
   }
 }
 
+function mapPublicTherapistDirectoryRow(row, profile = null) {
+  return {
+    user_id: row.user_id,
+    full_name: row.full_name || profile?.full_name || 'Verified Occupational Therapist',
+    qualification: row.qualification ?? '',
+    specialization: row.specialization ?? '',
+    experience_years: row.experience_years ?? null,
+    clinic_name: row.clinic_name ?? '',
+    licensing_state: row.licensing_state ?? '',
+    verification_status: row.verification_status ?? VERIFICATION_STATUS.VERIFIED,
+  }
+}
+
+export async function getVerifiedTherapistsDirectory() {
+  const client = requireSupabase()
+
+  const { data, error } = await client.rpc('get_verified_therapists')
+  if (!error) {
+    return (data ?? []).map((row) => mapPublicTherapistDirectoryRow(row))
+  }
+
+  const isMissingRpc =
+    error.code === 'PGRST202' ||
+    error.code === '42883' ||
+    /get_verified_therapists/i.test(error.message || '')
+
+  if (!isMissingRpc) {
+    throw error
+  }
+
+  // Fallback for environments where 003_phase3_security_hardening.sql is not applied yet.
+  const { data: tpRows, error: tpError } = await client
+    .from('therapist_profiles')
+    .select(
+      'user_id, qualification, specialization, experience_years, clinic_name, licensing_state, verification_status'
+    )
+    .eq('verification_status', VERIFICATION_STATUS.VERIFIED)
+    .order('created_at', { ascending: false })
+
+  if (tpError) throw tpError
+  if (!tpRows?.length) return []
+
+  const profileMap = await fetchProfileMap(
+    client,
+    tpRows.map((row) => row.user_id),
+    'id, full_name, role'
+  )
+
+  return tpRows
+    .filter((row) => {
+      const profile = profileMap.get(row.user_id)
+      return !profile || profile.role === ROLES.THERAPIST
+    })
+    .map((row) => mapPublicTherapistDirectoryRow(row, profileMap.get(row.user_id)))
+}
+
 export async function getAssignedTherapistsForPatient(patientId) {
   if (!patientId) return []
   const client = requireSupabase()
@@ -378,11 +457,17 @@ export async function getAssignedPatientsForTherapist(
   return relations.map((rel) => {
     const profile = profileMap.get(rel.patient_id) ?? null
     const patientProfile = patientProfileMap.get(rel.patient_id) ?? null
+    const isActiveRelationship = rel.status === 'active'
+    const hasProfileAccess = Boolean(profile)
     return {
       ...rel,
       patient: profile,
       patient_profile: patientProfile,
-      full_name: profile?.full_name ?? 'Assigned Patient',
+      is_active_relationship: isActiveRelationship,
+      has_profile_access: hasProfileAccess,
+      full_name:
+        profile?.full_name ??
+        (isActiveRelationship ? 'Assigned Patient' : 'Restricted Patient Record'),
       email: profile?.email ?? '',
       phone: profile?.phone ?? '',
       date_of_birth: patientProfile?.date_of_birth ?? null,
@@ -485,17 +570,54 @@ export async function getPatientProgress(patientId) {
   return data ?? []
 }
 
-export async function getPatientClinicalSummaryForTherapist(patientId) {
+export async function getPatientClinicalSummaryForTherapist(patientId, therapistId = null) {
   if (!patientId) throw new Error('Patient ID is required.')
   const client = requireSupabase()
 
-  const [profileRes, patientProfileRes, assignments, sessions, progress] = await Promise.all([
+  let resolvedTherapistId = therapistId
+  if (!resolvedTherapistId) {
+    try {
+      const { data: authData } = await client.auth.getUser()
+      resolvedTherapistId = authData?.user?.id ?? null
+    } catch {
+      resolvedTherapistId = null
+    }
+  }
+
+  const relationPromise = resolvedTherapistId
+    ? client
+        .from('patient_therapists')
+        .select('id, patient_id, therapist_id, assigned_at, status')
+        .eq('patient_id', patientId)
+        .eq('therapist_id', resolvedTherapistId)
+        .maybeSingle()
+    : Promise.resolve({ data: null, error: null })
+
+  const appointmentsPromise = resolvedTherapistId
+    ? client
+        .from('appointments')
+        .select('id, status')
+        .eq('patient_id', patientId)
+        .eq('therapist_id', resolvedTherapistId)
+    : Promise.resolve({ data: [], error: null })
+
+  const [
+    profileRes,
+    patientProfileRes,
+    relationRes,
+    appointmentsRes,
+    assignments,
+    sessions,
+    progress,
+  ] = await Promise.all([
     client.from('profiles').select(PROFILE_COLUMNS).eq('id', patientId).maybeSingle(),
     client
       .from('patient_profiles')
       .select(PATIENT_PROFILE_COLUMNS)
       .eq('user_id', patientId)
       .maybeSingle(),
+    relationPromise,
+    appointmentsPromise,
     getAssignmentsForPatient(patientId),
     getExerciseSessionsForPatient(patientId),
     getPatientProgress(patientId),
@@ -503,10 +625,33 @@ export async function getPatientClinicalSummaryForTherapist(patientId) {
 
   if (profileRes.error) throw profileRes.error
   if (patientProfileRes.error) throw patientProfileRes.error
+  if (relationRes.error) throw relationRes.error
+  if (appointmentsRes.error) throw appointmentsRes.error
+
+  const relationship = relationRes.data ?? null
+  const relationshipStatus = relationship?.status ?? null
+  const appointmentRows = appointmentsRes.data ?? []
+  const hasActiveAppointment = appointmentRows.some(
+    (appt) => appt.status === 'scheduled' || appt.status === 'rescheduled'
+  )
+  const hasCompletedAppointment = appointmentRows.some((appt) => appt.status === 'completed')
+  const canWriteClinical = relationshipStatus === 'active' || hasActiveAppointment
+  const isReadOnlyHistorical =
+    !canWriteClinical &&
+    Boolean(profileRes.data) &&
+    (hasCompletedAppointment ||
+      relationshipStatus === 'paused' ||
+      relationshipStatus === 'completed')
 
   return {
     profile: profileRes.data ?? null,
     patientProfile: patientProfileRes.data ?? null,
+    relationship,
+    relationshipStatus,
+    hasActiveAppointment,
+    hasCompletedAppointment,
+    canWriteClinical,
+    isReadOnlyHistorical,
     assignments,
     sessions,
     progress,
@@ -522,12 +667,12 @@ export async function updatePatientClinicalNotes(patientId, updates = {}) {
   const payload = {}
   const rehabNotes = updates.rehabilitation_notes ?? updates.rehabilitationNotes
   if (rehabNotes !== undefined) {
-    payload.rehabilitation_notes = rehabNotes?.trim() || null
+    payload.rehabilitation_notes = normalizeOptionalText(rehabNotes)
   }
 
   const rehabFocus = updates.rehab_focus ?? updates.rehabFocus
   if (rehabFocus !== undefined) {
-    payload.rehab_focus = rehabFocus?.trim() || null
+    payload.rehab_focus = normalizeOptionalText(rehabFocus)
   }
 
   if (Object.keys(payload).length === 0) {
@@ -547,9 +692,14 @@ export async function updatePatientClinicalNotes(patientId, updates = {}) {
     .update(payload)
     .eq('user_id', patientId)
     .select(PATIENT_PROFILE_COLUMNS)
-    .single()
+    .maybeSingle()
 
   if (error) throw error
+  if (!data) {
+    throw new Error(
+      'Unable to update clinical notes. Ensure the patient profile exists and your care relationship permits active edits.'
+    )
+  }
   return data
 }
 
@@ -588,6 +738,9 @@ export async function createExerciseAssignment(payload = {}) {
 
   const scheduledDate =
     payload.scheduled_date ?? payload.scheduledDate ?? formatLocalDateKey(new Date())
+  if (!scheduledDate || !parseDateSafe(scheduledDate)) {
+    throw new Error('Please provide a valid scheduled date.')
+  }
 
   const { data, error } = await client
     .from('exercise_assignments')
@@ -595,7 +748,7 @@ export async function createExerciseAssignment(payload = {}) {
       patient_id: patientId,
       therapist_id: therapistId,
       exercise_id: exerciseId,
-      instructions: payload.instructions?.trim() || null,
+      instructions: normalizeOptionalText(payload.instructions),
       target_repetitions: Math.round(targetReps),
       target_duration: Math.round(targetDuration),
       scheduled_date: scheduledDate,
@@ -637,7 +790,9 @@ export async function updateExerciseAssignment(assignmentId, updates = {}) {
 
   const scheduledDate = updates.scheduled_date ?? updates.scheduledDate
   if (scheduledDate !== undefined) {
-    if (!scheduledDate) throw new Error('Scheduled date cannot be empty.')
+    if (!scheduledDate || !parseDateSafe(scheduledDate)) {
+      throw new Error('Please provide a valid scheduled date.')
+    }
     payload.scheduled_date = scheduledDate
   }
 
@@ -663,9 +818,14 @@ export async function updateExerciseAssignment(assignmentId, updates = {}) {
     .update(payload)
     .eq('id', assignmentId)
     .select(`${ASSIGNMENT_COLUMNS}, exercise:exercises(${EXERCISE_SUMMARY_COLUMNS})`)
-    .single()
+    .maybeSingle()
 
   if (error) throw error
+  if (!data) {
+    throw new Error(
+      'Unable to update exercise assignment. Ensure the assignment exists and your care relationship is active.'
+    )
+  }
   return data
 }
 
@@ -732,21 +892,27 @@ export async function logExerciseSession(payload = {}) {
 export async function createAppointment(payload = {}) {
   const client = requireSupabase()
   const patientId = payload.patient_id ?? payload.patientId
-  let therapistId = payload.therapist_id ?? payload.therapistId
+  const therapistId = payload.therapist_id ?? payload.therapistId
 
-  if (!therapistId) {
-    const { data: authData, error: authError } = await client.auth.getUser()
-    if (authError) throw authError
-    therapistId = authData?.user?.id
-  }
-
-  const appointmentDate = payload.appointment_date ?? payload.appointmentDate
+  const rawAppointmentDate = payload.appointment_date ?? payload.appointmentDate
   const sessionMode = payload.session_mode ?? payload.sessionMode ?? 'telehealth'
   const status = payload.status ?? 'scheduled'
 
   if (!patientId) throw new Error('Patient is required to schedule an appointment.')
   if (!therapistId) throw new Error('Therapist is required to schedule an appointment.')
-  if (!appointmentDate) throw new Error('Appointment date and time are required.')
+  if (patientId === therapistId) {
+    throw new Error('Patient and therapist must be different users.')
+  }
+  const appointmentDate = parseIsoDateTimeSafe(rawAppointmentDate)
+  if (!appointmentDate) {
+    throw new Error('Please provide a valid appointment date and time.')
+  }
+  if (!VALID_SESSION_MODES.has(sessionMode)) {
+    throw new Error(`Invalid session mode: ${sessionMode}`)
+  }
+  if (!VALID_APPOINTMENT_STATUSES.has(status)) {
+    throw new Error(`Invalid appointment status: ${status}`)
+  }
 
   const { data, error } = await client
     .from('appointments')
@@ -756,7 +922,7 @@ export async function createAppointment(payload = {}) {
       appointment_date: appointmentDate,
       session_mode: sessionMode,
       status,
-      notes: payload.notes?.trim() || null,
+      notes: normalizeOptionalText(payload.notes),
     })
     .select(APPOINTMENT_COLUMNS)
     .single()
@@ -770,21 +936,79 @@ export async function updateAppointment(appointmentId, updates = {}) {
   const client = requireSupabase()
 
   const payload = {}
-  const appointmentDate = updates.appointment_date ?? updates.appointmentDate
-  if (appointmentDate !== undefined) payload.appointment_date = appointmentDate
+  const rawAppointmentDate = updates.appointment_date ?? updates.appointmentDate
+  if (rawAppointmentDate !== undefined) {
+    const parsedIso = parseIsoDateTimeSafe(rawAppointmentDate)
+    if (!parsedIso) {
+      throw new Error('Please provide a valid appointment date and time.')
+    }
+    payload.appointment_date = parsedIso
+  }
+
   const sessionMode = updates.session_mode ?? updates.sessionMode
-  if (sessionMode !== undefined) payload.session_mode = sessionMode
-  if (updates.status !== undefined) payload.status = updates.status
-  if (updates.notes !== undefined) payload.notes = updates.notes?.trim() || null
+  if (sessionMode !== undefined) {
+    if (!VALID_SESSION_MODES.has(sessionMode)) {
+      throw new Error(`Invalid session mode: ${sessionMode}`)
+    }
+    payload.session_mode = sessionMode
+  }
+
+  if (updates.status !== undefined) {
+    if (!VALID_APPOINTMENT_STATUSES.has(updates.status)) {
+      throw new Error(`Invalid appointment status: ${updates.status}`)
+    }
+    payload.status = updates.status
+  }
+
+  if (updates.notes !== undefined) {
+    payload.notes = normalizeOptionalText(updates.notes)
+  }
+
+  if (Object.keys(payload).length === 0) {
+    const { data: existing, error: fetchError } = await client
+      .from('appointments')
+      .select(APPOINTMENT_COLUMNS)
+      .eq('id', appointmentId)
+      .maybeSingle()
+    if (fetchError) throw fetchError
+    if (!existing) throw new Error('Appointment not found.')
+    return existing
+  }
+
+  if (payload.status !== undefined) {
+    const { data: current, error: currentError } = await client
+      .from('appointments')
+      .select('id, status')
+      .eq('id', appointmentId)
+      .maybeSingle()
+
+    if (currentError) throw currentError
+    if (!current) {
+      throw new Error('Appointment not found or you do not have permission to view it.')
+    }
+    if (current.status === 'cancelled' && payload.status !== 'cancelled') {
+      throw new Error(
+        'Cancelled appointments cannot be reopened or marked completed. Schedule a new appointment instead.'
+      )
+    }
+    if (current.status === 'completed' && payload.status !== 'completed') {
+      throw new Error('Completed appointments cannot be changed to another status.')
+    }
+  }
 
   const { data, error } = await client
     .from('appointments')
     .update(payload)
     .eq('id', appointmentId)
     .select(APPOINTMENT_COLUMNS)
-    .single()
+    .maybeSingle()
 
   if (error) throw error
+  if (!data) {
+    throw new Error(
+      'Unable to update this appointment. Completed or cancelled appointments without an active care link cannot be modified.'
+    )
+  }
   return data
 }
 
@@ -815,6 +1039,7 @@ export async function adminGetPlatformAssignments() {
   const therapistProfileById = new Map(therapistProfiles.map((tp) => [tp.user_id, tp]))
 
   const patients = profiles.filter((p) => p.role === ROLES.PATIENT)
+  const admins = profiles.filter((p) => p.role === ROLES.ADMIN)
   const therapists = profiles
     .filter((p) => p.role === ROLES.THERAPIST)
     .map((p) => {
@@ -851,6 +1076,7 @@ export async function adminGetPlatformAssignments() {
     patients,
     therapists,
     verifiedTherapists,
+    admins,
   }
 }
 
@@ -869,6 +1095,32 @@ export async function adminAssignPatientTherapist({
   }
 
   const client = requireSupabase()
+  const [{ data: targetProfiles, error: profileErr }, { data: tpRow, error: tpErr }] =
+    await Promise.all([
+      client.from('profiles').select('id, role').in('id', [patientId, therapistId]),
+      client
+        .from('therapist_profiles')
+        .select('user_id, verification_status')
+        .eq('user_id', therapistId)
+        .maybeSingle(),
+    ])
+
+  if (profileErr) throw profileErr
+  if (tpErr) throw tpErr
+
+  const patientRow = (targetProfiles ?? []).find((p) => p.id === patientId)
+  const therapistRow = (targetProfiles ?? []).find((p) => p.id === therapistId)
+
+  if (!patientRow || patientRow.role !== ROLES.PATIENT) {
+    throw new Error('Selected patient account does not have the patient role.')
+  }
+  if (!therapistRow || therapistRow.role !== ROLES.THERAPIST) {
+    throw new Error('Selected therapist account does not have the therapist role.')
+  }
+  if (!tpRow || tpRow.verification_status !== VERIFICATION_STATUS.VERIFIED) {
+    throw new Error('Only verified occupational therapists can be assigned to patients.')
+  }
+
   const { data, error } = await client
     .from('patient_therapists')
     .upsert(
@@ -902,6 +1154,42 @@ export async function adminUpdatePatientTherapistStatus(id, status) {
     .single()
 
   if (error) throw error
+  return data
+}
+
+export async function adminDeletePatientTherapist(relationshipId) {
+  if (!relationshipId) throw new Error('Relationship ID is required.')
+  const client = requireSupabase()
+
+  const { data, error } = await client
+    .from('patient_therapists')
+    .delete()
+    .eq('id', relationshipId)
+    .select('id')
+    .maybeSingle()
+
+  if (error) throw error
+  if (!data) {
+    throw new Error('Care relationship not found or you do not have permission to remove it.')
+  }
+  return data
+}
+
+export async function adminDeleteAppointment(appointmentId) {
+  if (!appointmentId) throw new Error('Appointment ID is required.')
+  const client = requireSupabase()
+
+  const { data, error } = await client
+    .from('appointments')
+    .delete()
+    .eq('id', appointmentId)
+    .select('id')
+    .maybeSingle()
+
+  if (error) throw error
+  if (!data) {
+    throw new Error('Appointment not found or you do not have permission to delete it.')
+  }
   return data
 }
 
@@ -944,6 +1232,7 @@ export async function adminGetActivitySummary() {
 
 export const patientManagementService = {
   summarizePatientMetrics,
+  getVerifiedTherapistsDirectory,
   getAssignedTherapistsForPatient,
   getAssignedPatientsForTherapist,
   getPatientClinicalSummaryForTherapist,
@@ -961,5 +1250,7 @@ export const patientManagementService = {
   adminGetPlatformAssignments,
   adminAssignPatientTherapist,
   adminUpdatePatientTherapistStatus,
+  adminDeletePatientTherapist,
+  adminDeleteAppointment,
   adminGetActivitySummary,
 }

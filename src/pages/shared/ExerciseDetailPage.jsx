@@ -6,17 +6,22 @@ import {
   ArrowLeft,
   Bookmark,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
   Clock,
   ExternalLink,
   Info,
   Loader2,
+  Lock,
   Pause,
   Play,
   PlayCircle,
   Repeat,
   RotateCcw,
 } from 'lucide-react'
+import { CameraMovementMonitor } from '../../components/rehab/CameraMovementMonitor'
+import { RehabAssistantPanel } from '../../components/rehab/RehabAssistantPanel'
 import { SafetyPrecautionsBanner } from '../../components/rehab/SafetyPrecautionsBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
@@ -25,7 +30,13 @@ import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { useAuth } from '../../context/AuthContext'
-import { ROLES, ROUTES, SESSION_COMPLETION_STATUSES } from '../../lib/constants'
+import {
+  ROLES,
+  ROUTES,
+  SESSION_COMPLETION_STATUSES,
+  VERIFICATION_STATUS,
+} from '../../lib/constants'
+import { isSafeHttpUrl } from '../../lib/formatters'
 import {
   getExerciseById,
   getMyBookmarkedExerciseIds,
@@ -42,19 +53,51 @@ const DIFFICULTY_TONES = {
   advanced: 'rose',
 }
 
-function isSafeHttpUrl(url) {
-  if (!url || typeof url !== 'string') return false
-  try {
-    const parsed = new URL(url)
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
-  } catch {
-    return false
-  }
-}
-
 function isDirectVideoFile(url) {
   if (!isSafeHttpUrl(url)) return false
   return /\.(mp4|webm|ogg|mov)(\?.*)?$/i.test(url)
+}
+
+function getSafeVideoEmbedUrl(url) {
+  if (!isSafeHttpUrl(url)) return null
+  try {
+    const parsed = new URL(url.trim())
+    const host = parsed.hostname.replace(/^www\./i, '').toLowerCase()
+
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0] || ''
+      if (/^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+        return `https://www.youtube-nocookie.com/embed/${id}`
+      }
+      return null
+    }
+
+    if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtube-nocookie.com') {
+      const parts = parsed.pathname.split('/').filter(Boolean)
+      let id = ''
+      if (parsed.pathname === '/watch') {
+        id = parsed.searchParams.get('v') || ''
+      } else if (parts[0] === 'embed' || parts[0] === 'shorts') {
+        id = parts[1] || ''
+      }
+      if (/^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+        return `https://www.youtube-nocookie.com/embed/${id}`
+      }
+      return null
+    }
+
+    if (host === 'vimeo.com' || host === 'player.vimeo.com') {
+      const parts = parsed.pathname.split('/').filter(Boolean)
+      const id = host === 'player.vimeo.com' && parts[0] === 'video' ? parts[1] || '' : parts[0] || ''
+      if (/^[0-9]{4,15}$/.test(id)) {
+        return `https://player.vimeo.com/video/${id}`
+      }
+      return null
+    }
+  } catch {
+    return null
+  }
+  return null
 }
 
 function formatTimer(totalSeconds) {
@@ -67,12 +110,21 @@ export function ExerciseDetailPage() {
   const { exerciseId } = useParams()
   const [searchParams] = useSearchParams()
   const assignmentId = searchParams.get('assignmentId')
-  const { user, role, isConfigured } = useAuth()
+  const { user, role, roleProfile, verificationStatus, isConfigured } = useAuth()
+  const resolvedVerificationStatus = verificationStatus || VERIFICATION_STATUS.PENDING
+  const isVerifiedTherapist =
+    !isConfigured ||
+    role !== ROLES.THERAPIST ||
+    resolvedVerificationStatus === VERIFICATION_STATUS.VERIFIED
 
   const [exercise, setExercise] = useState(null)
   const [assignment, setAssignment] = useState(null)
+  const [assignmentMismatch, setAssignmentMismatch] = useState('')
   const [bookmarked, setBookmarked] = useState(false)
   const [bookmarkLoading, setBookmarkLoading] = useState(false)
+  const [bookmarkError, setBookmarkError] = useState('')
+  const [thumbnailError, setThumbnailError] = useState(false)
+  const [activeStep, setActiveStep] = useState(0)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -84,6 +136,7 @@ export function ExerciseDetailPage() {
   // Session log form state
   const [completedReps, setCompletedReps] = useState('')
   const [completedDuration, setCompletedDuration] = useState('')
+  const [durationManuallyEdited, setDurationManuallyEdited] = useState(false)
   const [completionStatus, setCompletionStatus] = useState('Completed')
   const [patientNotes, setPatientNotes] = useState('')
   const [logging, setLogging] = useState(false)
@@ -91,16 +144,20 @@ export function ExerciseDetailPage() {
   const [logSuccess, setLogSuccess] = useState('')
 
   const backRoute = useMemo(() => {
-    if (role === ROLES.THERAPIST) return ROUTES.THERAPIST_PLANS
+    if (role === ROLES.THERAPIST) {
+      return isVerifiedTherapist ? ROUTES.THERAPIST_PLANS : ROUTES.THERAPIST_DASHBOARD
+    }
     if (role === ROLES.ADMIN) return ROUTES.ADMIN_CLINICS
     return ROUTES.PATIENT_PROGRAM
-  }, [role])
+  }, [role, isVerifiedTherapist])
 
   const backLabel = useMemo(() => {
-    if (role === ROLES.THERAPIST) return 'Back to Care Plans & Library'
+    if (role === ROLES.THERAPIST) {
+      return isVerifiedTherapist ? 'Back to Care Plans & Library' : 'Back to Therapist Overview'
+    }
     if (role === ROLES.ADMIN) return 'Back to Exercise Governance'
     return 'Back to Exercise Library'
-  }, [role])
+  }, [role, isVerifiedTherapist])
 
   const loadDetail = useCallback(async () => {
     if (!isConfigured || !exerciseId) {
@@ -110,6 +167,10 @@ export function ExerciseDetailPage() {
 
     setLoading(true)
     setError('')
+    setBookmarkError('')
+    setAssignmentMismatch('')
+    setThumbnailError(false)
+    setActiveStep(0)
     try {
       const exerciseData = await getExerciseById(exerciseId)
       setExercise(exerciseData)
@@ -122,9 +183,19 @@ export function ExerciseDetailPage() {
 
         setBookmarked(bookmarkIds.includes(exerciseData.id))
 
-        const matchedAssignment = assignmentId
-          ? patientAssignments.find((item) => item.id === assignmentId) ?? null
-          : null
+        let matchedAssignment = null
+        if (assignmentId) {
+          matchedAssignment =
+            patientAssignments.find(
+              (item) => item.id === assignmentId && item.exercise_id === exerciseData.id
+            ) ?? null
+
+          if (!matchedAssignment) {
+            setAssignmentMismatch(
+              'The requested assignment link does not match this exercise or is no longer assigned to you. You can still log a self-guided session below.'
+            )
+          }
+        }
         setAssignment(matchedAssignment)
 
         setCompletedReps(
@@ -133,6 +204,7 @@ export function ExerciseDetailPage() {
         setCompletedDuration(
           String(matchedAssignment?.target_duration ?? exerciseData.duration_minutes ?? 5)
         )
+        setDurationManuallyEdited(false)
       }
     } catch (err) {
       setError(err?.message || 'Unable to load exercise details.')
@@ -156,7 +228,7 @@ export function ExerciseDetailPage() {
   const handleToggleTimer = () => {
     if (timerRunning) {
       setTimerRunning(false)
-      if (elapsedSeconds > 0) {
+      if (elapsedSeconds > 0 && !durationManuallyEdited) {
         const roundedMinutes = Math.max(1, Math.round(elapsedSeconds / 60))
         setCompletedDuration(String(roundedMinutes))
       }
@@ -168,16 +240,21 @@ export function ExerciseDetailPage() {
   const handleResetTimer = () => {
     setTimerRunning(false)
     setElapsedSeconds(0)
+    setDurationManuallyEdited(false)
+    if (assignment?.target_duration ?? exercise?.duration_minutes) {
+      setCompletedDuration(String(assignment?.target_duration ?? exercise.duration_minutes))
+    }
   }
 
   const handleToggleBookmark = async () => {
     if (!user?.id || !exercise?.id) return
     setBookmarkLoading(true)
+    setBookmarkError('')
     try {
       const next = await toggleBookmark(user.id, exercise.id, bookmarked)
       setBookmarked(next)
     } catch (err) {
-      setError(err?.message || 'Unable to update bookmark.')
+      setBookmarkError(err?.message || 'Unable to update bookmark.')
     } finally {
       setBookmarkLoading(false)
     }
@@ -191,28 +268,39 @@ export function ExerciseDetailPage() {
     setLogSuccess('')
 
     const repsNum = Number(completedReps)
-    const durationNum =
-      completedDuration !== ''
-        ? Number(completedDuration)
-        : elapsedSeconds > 0
-          ? Math.max(1, Math.round(elapsedSeconds / 60))
-          : 0
+    const timerMinutes =
+      elapsedSeconds > 0 ? Math.max(1, Math.round(elapsedSeconds / 60)) : null
 
-    if (!Number.isFinite(repsNum) || repsNum < 0) {
-      setLogError('Please enter a valid number of repetitions (0 or more).')
+    let durationNum
+    if (timerMinutes !== null && (timerRunning || !durationManuallyEdited || completedDuration === '')) {
+      durationNum = timerMinutes
+      setCompletedDuration(String(timerMinutes))
+    } else {
+      durationNum = completedDuration !== '' ? Number(completedDuration) : 0
+    }
+
+    if (!Number.isFinite(repsNum) || repsNum < 0 || repsNum > 1000) {
+      setLogError('Please enter completed repetitions between 0 and 1000.')
       return
     }
-    if (!Number.isFinite(durationNum) || durationNum < 0) {
-      setLogError('Please enter a valid duration in minutes (0 or more).')
+    if (!Number.isFinite(durationNum) || durationNum < 0 || durationNum > 240) {
+      setLogError('Please enter a duration between 0 and 240 minutes.')
       return
     }
+    if (!SESSION_COMPLETION_STATUSES.includes(completionStatus)) {
+      setLogError('Please select a valid completion status.')
+      return
+    }
+
+    const validAssignmentId =
+      assignment?.id && assignment.exercise_id === exercise.id ? assignment.id : null
 
     setLogging(true)
     setTimerRunning(false)
     try {
       await logExerciseSession({
         patient_id: user.id,
-        assignment_id: assignment?.id ?? null,
+        assignment_id: validAssignmentId,
         exercise_id: exercise.id,
         completed_repetitions: Math.round(repsNum),
         completed_duration: Math.round(durationNum),
@@ -221,13 +309,14 @@ export function ExerciseDetailPage() {
       })
 
       setLogSuccess(
-        assignment
+        validAssignmentId
           ? 'Session logged to your care record and linked assignment status updated.'
           : 'Exercise session logged to your personal rehabilitation record.'
       )
       setPatientNotes('')
       setElapsedSeconds(0)
-      if (assignment) {
+      setDurationManuallyEdited(false)
+      if (validAssignmentId) {
         await loadDetail()
       }
     } catch (err) {
@@ -295,7 +384,12 @@ export function ExerciseDetailPage() {
   }
 
   const safeVideoUrl = isSafeHttpUrl(exercise.video_url) ? exercise.video_url : null
-  const safeThumbnailUrl = isSafeHttpUrl(exercise.thumbnail_url) ? exercise.thumbnail_url : null
+  const safeVideoEmbedUrl = getSafeVideoEmbedUrl(safeVideoUrl)
+  const safeThumbnailUrl =
+    !thumbnailError && isSafeHttpUrl(exercise.thumbnail_url) ? exercise.thumbnail_url : null
+  const instructionsList = exercise.instructions ?? []
+  const clampedStep =
+    instructionsList.length > 0 ? Math.min(activeStep, instructionsList.length - 1) : 0
 
   return (
     <div className="space-y-6">
@@ -325,7 +419,7 @@ export function ExerciseDetailPage() {
             </Button>
           )}
 
-          {role === ROLES.THERAPIST && (
+          {role === ROLES.THERAPIST && isVerifiedTherapist && (
             <Link to={`${ROUTES.THERAPIST_PLANS}?exerciseId=${exercise.id}`}>
               <Button variant="teal" size="md">
                 <ClipboardList className="h-4 w-4" />
@@ -349,6 +443,26 @@ export function ExerciseDetailPage() {
           </div>
         }
       />
+
+      {bookmarkError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <span>{bookmarkError}</span>
+        </div>
+      )}
+
+      {assignmentMismatch && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-950"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+          <span>{assignmentMismatch}</span>
+        </div>
+      )}
 
       {assignment && (
         <Card className="border-teal-200 bg-teal-50/50">
@@ -385,8 +499,8 @@ export function ExerciseDetailPage() {
               title="Demonstration Guide"
               subtitle={
                 safeVideoUrl
-                  ? 'Educational movement reference'
-                  : 'Demonstration Content Placeholder — follow step-by-step instructions below'
+                  ? 'Educational movement video & reference'
+                  : 'Written Step-by-Step Guide (No Video Attached)'
               }
               action={<Badge tone="slate">Educational Reference</Badge>}
             />
@@ -411,12 +525,35 @@ export function ExerciseDetailPage() {
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 </div>
+              ) : safeVideoEmbedUrl ? (
+                <div className="space-y-2">
+                  <div className="aspect-video w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-950">
+                    <iframe
+                      src={safeVideoEmbedUrl}
+                      title={`${exercise.title} demonstration video`}
+                      className="h-full w-full"
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                      referrerPolicy="strict-origin-when-cross-origin"
+                    />
+                  </div>
+                  <a
+                    href={safeVideoUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-700 hover:underline"
+                  >
+                    Open demonstration video in new tab
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
               ) : safeVideoUrl ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 px-6 py-10 text-center">
                   {safeThumbnailUrl ? (
                     <img
                       src={safeThumbnailUrl}
                       alt={exercise.title}
+                      onError={() => setThumbnailError(true)}
                       className="mb-4 max-h-48 rounded-xl object-cover"
                     />
                   ) : (
@@ -449,6 +586,7 @@ export function ExerciseDetailPage() {
                     <img
                       src={safeThumbnailUrl}
                       alt={exercise.title}
+                      onError={() => setThumbnailError(true)}
                       className="mb-4 max-h-52 rounded-xl object-cover shadow-xs"
                     />
                   ) : (
@@ -456,13 +594,13 @@ export function ExerciseDetailPage() {
                       <Activity className="h-7 w-7" />
                     </div>
                   )}
-                  <Badge tone="slate">Demonstration Content Placeholder</Badge>
+                  <Badge tone="slate">Written Clinical Guide</Badge>
                   <p className="mt-2.5 text-sm font-semibold text-slate-900">
-                    Written Clinical Demonstration Guide
+                    Step-by-Step Movement Guidance
                   </p>
                   <p className="mt-1 max-w-md text-xs leading-relaxed text-slate-600">
-                    No video stream is attached to this exercise yet. Follow the numbered step-by-step
-                    movements and safety precautions carefully.
+                    Follow the interactive numbered steps and safety precautions below. You can
+                    also enable the optional local Camera Preview below for visual alignment.
                   </p>
                 </div>
               )}
@@ -498,21 +636,66 @@ export function ExerciseDetailPage() {
             <CardHeader
               title="Step-by-Step Instructions"
               subtitle="Move gently within a pain-free range of motion"
+              action={
+                instructionsList.length > 1 ? (
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Previous instruction step"
+                      disabled={clampedStep <= 0}
+                      onClick={() => setActiveStep((prev) => Math.max(0, prev - 1))}
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                    <span className="text-xs font-semibold text-slate-600 tabular-nums">
+                      Step {clampedStep + 1}/{instructionsList.length}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Next instruction step"
+                      disabled={clampedStep >= instructionsList.length - 1}
+                      onClick={() =>
+                        setActiveStep((prev) => Math.min(instructionsList.length - 1, prev + 1))
+                      }
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                ) : null
+              }
             />
             <CardBody>
-              {exercise.instructions?.length > 0 ? (
+              {instructionsList.length > 0 ? (
                 <ol className="space-y-3">
-                  {exercise.instructions.map((step, index) => (
-                    <li
-                      key={`${index}-${step.slice(0, 20)}`}
-                      className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/60 p-3.5"
-                    >
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-teal-600 text-xs font-bold text-white">
-                        {index + 1}
-                      </span>
-                      <p className="pt-0.5 text-sm leading-relaxed text-slate-700">{step}</p>
-                    </li>
-                  ))}
+                  {instructionsList.map((step, index) => {
+                    const isFocused = index === clampedStep
+                    return (
+                      <li key={`${index}-${step.slice(0, 20)}`}>
+                        <button
+                          type="button"
+                          onClick={() => setActiveStep(index)}
+                          className={`flex w-full items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 ${
+                            isFocused
+                              ? 'border-teal-300 bg-teal-50/60'
+                              : 'border-slate-100 bg-slate-50/60 hover:border-slate-200'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+                              isFocused
+                                ? 'bg-teal-600 text-white'
+                                : 'bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {index + 1}
+                          </span>
+                          <p className="pt-0.5 text-sm leading-relaxed text-slate-700">{step}</p>
+                        </button>
+                      </li>
+                    )
+                  })}
                 </ol>
               ) : (
                 <p className="text-sm text-slate-500">
@@ -523,12 +706,20 @@ export function ExerciseDetailPage() {
           </Card>
 
           <SafetyPrecautionsBanner precautions={exercise.precautions} />
+
+          {role === ROLES.PATIENT && (
+            <CameraMovementMonitor
+              exerciseCategory={exercise.category}
+              exerciseTitle={exercise.title}
+            />
+          )}
         </div>
 
         {/* Right: Patient Interactive Session Logger or Clinician Actions */}
         <div className="space-y-6 lg:col-span-5">
           {role === ROLES.PATIENT ? (
-            <Card>
+            <>
+              <Card>
               <CardHeader
                 title="Start & Log Exercise Session"
                 subtitle="Track your home practice and share feedback with your therapist"
@@ -587,14 +778,20 @@ export function ExerciseDetailPage() {
                 </div>
 
                 {logError && (
-                  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-800">
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-800"
+                  >
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                     <span>{logError}</span>
                   </div>
                 )}
 
                 {logSuccess && (
-                  <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900">
+                  <div
+                    role="status"
+                    className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900"
+                  >
                     <div className="flex items-start gap-2">
                       <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
                       <span className="font-medium">{logSuccess}</span>
@@ -625,7 +822,10 @@ export function ExerciseDetailPage() {
                       max={1000}
                       label="Completed Repetitions"
                       value={completedReps}
-                      onChange={(e) => setCompletedReps(e.target.value)}
+                      onChange={(e) => {
+                        setCompletedReps(e.target.value)
+                        setLogError('')
+                      }}
                       required
                     />
                     <InputField
@@ -635,7 +835,11 @@ export function ExerciseDetailPage() {
                       max={240}
                       label="Duration (minutes)"
                       value={completedDuration}
-                      onChange={(e) => setCompletedDuration(e.target.value)}
+                      onChange={(e) => {
+                        setCompletedDuration(e.target.value)
+                        setDurationManuallyEdited(true)
+                        setLogError('')
+                      }}
                       required
                     />
                   </div>
@@ -677,6 +881,18 @@ export function ExerciseDetailPage() {
                 </form>
               </CardBody>
             </Card>
+
+            <RehabAssistantPanel
+              title="Exercise Guidance Assistant"
+              subtitle="Grounded in this exercise's steps, precautions, and your assignment targets"
+              context={{
+                exercise,
+                assignment,
+                rehabFocus: roleProfile?.rehab_focus,
+                therapistNames: assignment?.therapist_name ? [assignment.therapist_name] : [],
+              }}
+            />
+          </>
           ) : (
             <Card>
               <CardHeader
@@ -694,12 +910,27 @@ export function ExerciseDetailPage() {
               <CardBody className="space-y-4">
                 <p className="text-xs leading-relaxed text-slate-600">
                   {role === ROLES.THERAPIST
-                    ? 'Verified occupational therapists can prescribe this exercise to assigned patients with individualized repetitions, duration, scheduled dates, and clinical notes.'
+                    ? isVerifiedTherapist
+                      ? 'Verified occupational therapists can prescribe this exercise to assigned patients with individualized repetitions, duration, scheduled dates, and clinical notes.'
+                      : `Your therapist license status is "${resolvedVerificationStatus}". Prescribing exercises to patients unlocks once an administrator verifies your credentials.`
                     : 'Platform administrators can review, publish, or unpublish exercises from the Clinic & Library Governance console.'}
                 </p>
 
+                {role === ROLES.THERAPIST && !isVerifiedTherapist && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-950"
+                  >
+                    <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                    <span>
+                      <strong>Pending License Verification:</strong> Patient prescribing is locked
+                      until admin approval.
+                    </span>
+                  </div>
+                )}
+
                 <div className="flex flex-col gap-2.5">
-                  {role === ROLES.THERAPIST && (
+                  {role === ROLES.THERAPIST && isVerifiedTherapist && (
                     <Link to={`${ROUTES.THERAPIST_PLANS}?exerciseId=${exercise.id}`}>
                       <Button variant="teal" size="lg" className="w-full">
                         <ClipboardList className="h-4 w-4" />

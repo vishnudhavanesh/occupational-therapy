@@ -70,25 +70,30 @@ export function ProgressChartsPanel({
             title={title}
             subtitle="Completed and logged home exercise sessions from Supabase"
             action={
-              <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
-                {TIMEFRAMES.map((item) => {
-                  const active = timeframe === item.id
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setTimeframe(item.id)}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  )
-                })}
-              </div>
+                <div
+                  role="group"
+                  aria-label="Chart timeframe"
+                  className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1"
+                >
+                  {TIMEFRAMES.map((item) => {
+                    const active = timeframe === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setTimeframe(item.id)}
+                        className={`rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${
+                          active
+                            ? 'bg-white text-slate-900 shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    )
+                  })}
+                </div>
             }
           />
           <CardBody>
@@ -99,7 +104,11 @@ export function ProgressChartsPanel({
                 description="Once exercise sessions are logged, daily, weekly, and monthly completion activity will appear here."
               />
             ) : (
-              <div className="h-64 w-full min-w-0">
+              <div
+                role="region"
+                aria-label={`${title} bar chart`}
+                className="h-64 w-full min-w-0"
+              >
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={completionSeries}
@@ -164,7 +173,11 @@ export function ProgressChartsPanel({
               />
             ) : (
               <div className="space-y-4">
-                <div className="h-52 w-full min-w-0">
+                <div
+                  role="region"
+                  aria-label="Assignment status breakdown chart"
+                  className="h-52 w-full min-w-0"
+                >
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
@@ -237,7 +250,11 @@ export function ProgressChartsPanel({
               description="Each logged exercise session automatically records a progress entry here based on completed repetitions."
             />
           ) : (
-            <div className="h-60 w-full min-w-0">
+            <div
+              role="region"
+              aria-label="Progress percentage trajectory chart"
+              className="h-60 w-full min-w-0"
+            >
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
                   data={resolvedMetrics.progressTrajectory}

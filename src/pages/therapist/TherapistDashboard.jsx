@@ -1,33 +1,46 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useOutletContext } from 'react-router-dom'
+import { Link, useNavigate, useOutletContext } from 'react-router-dom'
 import {
-  AlertCircle,
+  Activity,
   ArrowRight,
   BadgeCheck,
   Building2,
   CalendarClock,
+  CheckCheck,
   CheckCircle2,
   ClipboardCheck,
   ClipboardList,
+  Edit3,
   Loader2,
   Lock,
   Plus,
   RefreshCw,
+  Save,
   Search,
   ShieldAlert,
   Stethoscope,
+  Trash2,
   Users,
+  X,
 } from 'lucide-react'
 import { AppointmentsCard } from '../../components/rehab/AppointmentsCard'
 import { NotificationsCard } from '../../components/rehab/NotificationsCard'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
+import { InputField } from '../../components/ui/InputField'
 import { IntegrationBanner } from '../../components/ui/IntegrationBanner'
 import { SectionHeader } from '../../components/ui/SectionHeader'
 import { StatCard } from '../../components/ui/StatCard'
 import { useAuth } from '../../context/AuthContext'
-import { ROLES, ROUTES, VERIFICATION_STATUS } from '../../lib/constants'
+import {
+  ROLES,
+  ROUTES,
+  THERAPIST_SPECIALTIES,
+  VERIFICATION_STATUS,
+} from '../../lib/constants'
+import { formatDate } from '../../lib/formatters'
 import {
   getAssignedPatientsForTherapist,
   getAssignmentsForTherapist,
@@ -89,29 +102,17 @@ function isSameLocalDay(dateString, referenceDate = new Date()) {
   )
 }
 
-function formatShortDate(dateString) {
-  if (!dateString) return 'Date TBD'
-  const dt = /^\d{4}-\d{2}-\d{2}$/.test(dateString)
-    ? (() => {
-        const [y, m, d] = dateString.split('-').map(Number)
-        return new Date(y, m - 1, d)
-      })()
-    : new Date(dateString)
-  if (Number.isNaN(dt.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(dt)
-}
-
 export function TherapistDashboard() {
+  const navigate = useNavigate()
   const {
     user,
     profile,
     roleProfile,
     role,
     verificationStatus,
+    profileError,
+    profileLoading,
+    refreshProfile,
     isConfigured,
   } = useAuth()
   const outletContext = useOutletContext()
@@ -127,10 +128,30 @@ export function TherapistDashboard() {
   const [dataLoading, setDataLoading] = useState(false)
   const [fetchError, setFetchError] = useState('')
   const [markingReadId, setMarkingReadId] = useState(null)
+  const [notifActionLoading, setNotifActionLoading] = useState(false)
+  const [notificationError, setNotificationError] = useState('')
   const [updatingAppointmentId, setUpdatingAppointmentId] = useState(null)
+  const [appointmentError, setAppointmentError] = useState('')
+
+  // Clinician profile & credential editing state
+  const [editingProfile, setEditingProfile] = useState(false)
+  const [profileForm, setProfileForm] = useState({
+    full_name: '',
+    phone: '',
+    qualification: '',
+    specialization: THERAPIST_SPECIALTIES[0],
+    experience_years: '0',
+    license_number: '',
+    licensing_state: '',
+    clinic_name: '',
+  })
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [profileSaveError, setProfileSaveError] = useState('')
+  const [profileSaveSuccess, setProfileSaveSuccess] = useState('')
 
   const resolvedStatus = verificationStatus || VERIFICATION_STATUS.PENDING
-  const isVerified = !isConfigured || resolvedStatus === VERIFICATION_STATUS.VERIFIED
+  const isVerified =
+    !isConfigured || (!profileError && resolvedStatus === VERIFICATION_STATUS.VERIFIED)
   const verificationMeta =
     VERIFICATION_META[resolvedStatus] || VERIFICATION_META[VERIFICATION_STATUS.PENDING]
 
@@ -187,6 +208,31 @@ export function TherapistDashboard() {
     loadDashboardData()
   }, [loadDashboardData])
 
+  useEffect(() => {
+    if (editingProfile) return
+    setProfileForm({
+      full_name: profile?.full_name || '',
+      phone: profile?.phone || '',
+      qualification: roleProfile?.qualification || '',
+      specialization: roleProfile?.specialization || THERAPIST_SPECIALTIES[0],
+      experience_years:
+        roleProfile?.experience_years !== undefined && roleProfile?.experience_years !== null
+          ? String(roleProfile.experience_years)
+          : '0',
+      license_number: roleProfile?.license_number || '',
+      licensing_state: roleProfile?.licensing_state || '',
+      clinic_name: roleProfile?.clinic_name || '',
+    })
+  }, [profile, roleProfile, editingProfile])
+
+  const specialtyOptions = useMemo(() => {
+    const base = [...THERAPIST_SPECIALTIES]
+    if (profileForm.specialization && !base.includes(profileForm.specialization)) {
+      return [profileForm.specialization, ...base]
+    }
+    return base
+  }, [profileForm.specialization])
+
   const filteredPatients = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return assignedPatients
@@ -211,11 +257,24 @@ export function TherapistDashboard() {
     const completedExercises = assignments.filter(
       (item) => item.status === 'Completed'
     ).length
+    const missedAssignments = assignments.filter((item) => item.status === 'Missed').length
+    const nonCancelledAssignments = assignments.filter((item) => item.status !== 'Cancelled')
+    const adherenceRate =
+      nonCancelledAssignments.length > 0
+        ? Math.round((completedExercises / nonCancelledAssignments.length) * 100)
+        : 0
     const todayAppointments = appointments.filter(
       (item) =>
         (item.status === 'scheduled' || item.status === 'rescheduled') &&
         isSameLocalDay(item.appointment_date)
     ).length
+    const activeAppointments = appointments.filter(
+      (item) => item.status === 'scheduled' || item.status === 'rescheduled'
+    )
+    const telehealthCount = activeAppointments.filter(
+      (item) => item.session_mode === 'telehealth'
+    ).length
+    const inClinicCount = activeAppointments.length - telehealthCount
     const pendingReviews = assignments.filter(
       (item) => item.status === 'In Progress' || item.status === 'Missed'
     ).length
@@ -224,40 +283,156 @@ export function TherapistDashboard() {
       assignedPatientsCount: assignedPatients.length,
       activeAssignments,
       completedExercises,
+      missedAssignments,
+      adherenceRate,
       todayAppointments,
+      activeAppointmentsCount: activeAppointments.length,
+      telehealthCount,
+      inClinicCount,
       pendingReviews,
     }
   }, [assignedPatients.length, assignments, appointments])
 
   const recentAssignments = useMemo(() => assignments.slice(0, 8), [assignments])
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((item) => !item.is_read).length,
+    [notifications]
+  )
+  const readNotifCount = notifications.length - unreadNotifCount
+
+  async function handleSaveClinicianProfile(event) {
+    event.preventDefault()
+    if (!user?.id || savingProfile) return
+
+    setProfileSaveError('')
+    setProfileSaveSuccess('')
+
+    const fullName = profileForm.full_name.trim()
+    const phone = profileForm.phone.trim()
+    const qualification = profileForm.qualification.trim()
+    const specialization = profileForm.specialization.trim()
+    const licenseNumber = profileForm.license_number.trim()
+    const expStr = String(profileForm.experience_years ?? '').trim()
+
+    if (!fullName) {
+      setProfileSaveError('Full name is required.')
+      return
+    }
+    if (phone) {
+      const digits = phone.replace(/\D/g, '')
+      if (digits.length < 7 || digits.length > 15) {
+        setProfileSaveError('Phone number must contain between 7 and 15 digits.')
+        return
+      }
+    }
+    if (!qualification) {
+      setProfileSaveError('Clinical qualification is required.')
+      return
+    }
+    if (!specialization) {
+      setProfileSaveError('Clinical specialization is required.')
+      return
+    }
+    if (!/^\d+$/.test(expStr)) {
+      setProfileSaveError('Clinical experience years must be a whole number between 0 and 70.')
+      return
+    }
+    const expNum = Number(expStr)
+    if (!Number.isInteger(expNum) || expNum < 0 || expNum > 70) {
+      setProfileSaveError('Clinical experience years must be between 0 and 70.')
+      return
+    }
+    if (!licenseNumber) {
+      setProfileSaveError('OT license number is required.')
+      return
+    }
+
+    setSavingProfile(true)
+    try {
+      await Promise.all([
+        profileService.updateMyProfile(user.id, {
+          full_name: fullName,
+          phone: phone || null,
+        }),
+        profileService.updateMyTherapistProfile(user.id, {
+          qualification,
+          specialization,
+          experience_years: expNum,
+          license_number: licenseNumber,
+          licensing_state: profileForm.licensing_state,
+          clinic_name: profileForm.clinic_name,
+        }),
+      ])
+      await refreshProfile(user.id)
+      setEditingProfile(false)
+      setProfileSaveSuccess(
+        resolvedStatus === VERIFICATION_STATUS.NEEDS_INFO ||
+          resolvedStatus === VERIFICATION_STATUS.PENDING
+          ? 'Updated clinician credentials saved. Administrators review updated submissions during verification.'
+          : 'Clinician profile and credentials updated.'
+      )
+    } catch (err) {
+      setProfileSaveError(err?.message || 'Unable to update clinician profile.')
+    } finally {
+      setSavingProfile(false)
+    }
+  }
 
   async function handleMarkAsRead(notificationId) {
     if (!notificationId || markingReadId) return
     setMarkingReadId(notificationId)
-    setFetchError('')
+    setNotificationError('')
     try {
       const updated = await profileService.markNotificationAsRead(notificationId)
       setNotifications((prev) =>
         prev.map((item) => (item.id === notificationId ? { ...item, ...updated } : item))
       )
     } catch (err) {
-      setFetchError(err?.message || 'Unable to mark notification as read.')
+      setNotificationError(err?.message || 'Unable to mark notification as read.')
     } finally {
       setMarkingReadId(null)
+    }
+  }
+
+  async function handleMarkAllRead() {
+    if (!user?.id || notifActionLoading || unreadNotifCount === 0) return
+    setNotifActionLoading(true)
+    setNotificationError('')
+    try {
+      await profileService.markAllNotificationsAsRead(user.id)
+      setNotifications((prev) => prev.map((item) => ({ ...item, is_read: true })))
+    } catch (err) {
+      setNotificationError(err?.message || 'Unable to mark all notifications as read.')
+    } finally {
+      setNotifActionLoading(false)
+    }
+  }
+
+  async function handleClearReadNotifications() {
+    if (!user?.id || notifActionLoading || readNotifCount === 0) return
+    setNotifActionLoading(true)
+    setNotificationError('')
+    try {
+      await profileService.deleteReadNotifications(user.id)
+      setNotifications((prev) => prev.filter((item) => !item.is_read))
+    } catch (err) {
+      setNotificationError(err?.message || 'Unable to clear read notifications.')
+    } finally {
+      setNotifActionLoading(false)
     }
   }
 
   async function handleUpdateAppointmentStatus(appointmentId, nextStatus) {
     if (!appointmentId || updatingAppointmentId) return
     setUpdatingAppointmentId(appointmentId)
-    setFetchError('')
+    setAppointmentError('')
     try {
       const updated = await updateAppointment(appointmentId, { status: nextStatus })
       setAppointments((prev) =>
         prev.map((item) => (item.id === appointmentId ? { ...item, ...updated } : item))
       )
     } catch (err) {
-      setFetchError(err?.message || 'Unable to update appointment status.')
+      setAppointmentError(err?.message || 'Unable to update appointment status.')
     } finally {
       setUpdatingAppointmentId(null)
     }
@@ -311,8 +486,18 @@ export function TherapistDashboard() {
         />
       )}
 
+      {isConfigured && profileError && (
+        <AlertBanner
+          variant="warning"
+          message={`Unable to verify your clinician profile details (${profileError}). Caseload access is paused until your profile reloads.`}
+          onRetry={() => refreshProfile(user?.id)}
+          retryLabel="Retry Profile Load"
+          retrying={profileLoading}
+        />
+      )}
+
       {/* Clinical Verification Status Gate Banner */}
-      {isConfigured && !isVerified && (
+      {isConfigured && !profileError && !isVerified && (
         <div
           role="status"
           className={`flex items-start gap-3.5 rounded-2xl border px-5 py-4 ${verificationMeta.bannerClass}`}
@@ -333,19 +518,7 @@ export function TherapistDashboard() {
       )}
 
       {fetchError && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{fetchError}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadDashboardData}>
-            <RefreshCw className="h-3.5 w-3.5" />
-            Retry
-          </Button>
-        </div>
+        <AlertBanner variant="error" message={fetchError} onRetry={loadDashboardData} />
       )}
 
       {/* Clinician Credential Summary & Notifications (Always Accessible) */}
@@ -353,76 +526,223 @@ export function TherapistDashboard() {
         <Card className="lg:col-span-7">
           <CardHeader
             title="Clinician Profile & License Status"
-            subtitle="Authenticated therapist credentials stored in Supabase"
+            subtitle="Update your OT credentials, license details, and clinic information"
             action={
-              <Badge tone={verificationMeta.tone}>
-                <Stethoscope className="h-3 w-3" />
-                {resolvedStatus}
-              </Badge>
-            }
-          />
-          <CardBody>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  Clinician Name
-                </p>
-                <p className="mt-1 text-sm font-semibold text-slate-900">{therapistName}</p>
-                {profile?.email && (
-                  <p className="mt-0.5 text-xs text-slate-500">{profile.email}</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone={verificationMeta.tone}>
+                  <Stethoscope className="h-3 w-3" />
+                  {resolvedStatus}
+                </Badge>
+                {isConfigured && user?.id && (
+                  <Button
+                    variant={editingProfile ? 'ghost' : 'secondary'}
+                    size="sm"
+                    onClick={() => {
+                      setEditingProfile((prev) => !prev)
+                      setProfileSaveError('')
+                      setProfileSaveSuccess('')
+                    }}
+                  >
+                    {editingProfile ? (
+                      <>
+                        <X className="h-3.5 w-3.5" />
+                        Cancel
+                      </>
+                    ) : (
+                      <>
+                        <Edit3 className="h-3.5 w-3.5" />
+                        Edit Credentials
+                      </>
+                    )}
+                  </Button>
                 )}
               </div>
+            }
+          />
+          <CardBody className="space-y-4">
+            {profileSaveSuccess && (
+              <AlertBanner
+                variant="success"
+                compact
+                message={profileSaveSuccess}
+                onDismiss={() => setProfileSaveSuccess('')}
+              />
+            )}
+            {profileSaveError && (
+              <AlertBanner
+                variant="error"
+                compact
+                message={profileSaveError}
+                onDismiss={() => setProfileSaveError('')}
+              />
+            )}
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  Qualification &amp; Experience
-                </p>
-                <p className="mt-1 text-sm font-semibold text-slate-900">
-                  {roleProfile?.qualification || 'Not provided'}
-                </p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {roleProfile?.experience_years !== undefined &&
-                  roleProfile?.experience_years !== null
-                    ? `${roleProfile.experience_years} year${
-                        roleProfile.experience_years === 1 ? '' : 's'
-                      } clinical experience`
-                    : 'Experience not listed'}
-                </p>
-              </div>
+            {editingProfile ? (
+              <form onSubmit={handleSaveClinicianProfile} className="space-y-4">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <InputField
+                    id="therapist-edit-name"
+                    label="Full Name *"
+                    value={profileForm.full_name}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, full_name: e.target.value }))
+                    }
+                    required
+                  />
+                  <InputField
+                    id="therapist-edit-phone"
+                    type="tel"
+                    label="Phone Number"
+                    placeholder="e.g. +1 555 234 5678"
+                    value={profileForm.phone}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, phone: e.target.value }))
+                    }
+                  />
+                  <InputField
+                    id="therapist-edit-qualification"
+                    label="Qualification *"
+                    placeholder="e.g. MOT, OTR/L"
+                    value={profileForm.qualification}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, qualification: e.target.value }))
+                    }
+                    required
+                  />
+                  <InputField
+                    id="therapist-edit-experience"
+                    type="number"
+                    min={0}
+                    max={70}
+                    step={1}
+                    label="Clinical Experience (Years) *"
+                    value={profileForm.experience_years}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, experience_years: e.target.value }))
+                    }
+                    required
+                  />
+                  <InputField
+                    id="therapist-edit-specialization"
+                    as="select"
+                    label="Clinical Specialization *"
+                    value={profileForm.specialization}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, specialization: e.target.value }))
+                    }
+                    options={specialtyOptions}
+                  />
+                  <InputField
+                    id="therapist-edit-license"
+                    label="OT License Number *"
+                    value={profileForm.license_number}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, license_number: e.target.value }))
+                    }
+                    required
+                  />
+                  <InputField
+                    id="therapist-edit-state"
+                    label="Licensing State / Region"
+                    placeholder="e.g. CA, NY"
+                    value={profileForm.licensing_state}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, licensing_state: e.target.value }))
+                    }
+                  />
+                  <InputField
+                    id="therapist-edit-clinic"
+                    label="Clinic / Practice Name"
+                    placeholder="Independent or Hospital Name"
+                    value={profileForm.clinic_name}
+                    onChange={(e) =>
+                      setProfileForm((prev) => ({ ...prev, clinic_name: e.target.value }))
+                    }
+                  />
+                </div>
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  Clinical Specialization
-                </p>
-                <p className="mt-1 text-sm font-semibold text-slate-900">
-                  {roleProfile?.specialization || 'General Occupational Therapy'}
-                </p>
-              </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                  <p className="text-[11px] text-slate-500">
+                    License verification status is managed solely by platform administrators.
+                  </p>
+                  <Button type="submit" variant="primary" size="sm" disabled={savingProfile}>
+                    {savingProfile ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    {savingProfile ? 'Saving...' : 'Save Credentials'}
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    Clinician Name
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-slate-900">{therapistName}</p>
+                  {profile?.email && (
+                    <p className="mt-0.5 text-xs text-slate-500">{profile.email}</p>
+                  )}
+                  {profile?.phone && (
+                    <p className="mt-0.5 text-xs text-slate-500">{profile.phone}</p>
+                  )}
+                </div>
 
-              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
-                <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  License &amp; Clinic
-                </p>
-                <p className="mt-1 text-sm font-semibold text-slate-900">
-                  {roleProfile?.license_number
-                    ? `${roleProfile.license_number}${
-                        roleProfile.licensing_state ? ` (${roleProfile.licensing_state})` : ''
-                      }`
-                    : 'License # pending'}
-                </p>
-                <p className="mt-0.5 inline-flex items-center gap-1 text-xs text-slate-500">
-                  <Building2 className="h-3 w-3" />
-                  {roleProfile?.clinic_name || 'Independent / Clinic not specified'}
-                </p>
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    Qualification &amp; Experience
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-slate-900">
+                    {roleProfile?.qualification || 'Not provided'}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {roleProfile?.experience_years !== undefined &&
+                    roleProfile?.experience_years !== null
+                      ? `${roleProfile.experience_years} year${
+                          roleProfile.experience_years === 1 ? '' : 's'
+                        } clinical experience`
+                      : 'Experience not listed'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    Clinical Specialization
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-slate-900">
+                    {roleProfile?.specialization || 'General Occupational Therapy'}
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    License &amp; Clinic
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-slate-900">
+                    {roleProfile?.license_number
+                      ? `${roleProfile.license_number}${
+                          roleProfile.licensing_state ? ` (${roleProfile.licensing_state})` : ''
+                        }`
+                      : 'License # pending'}
+                  </p>
+                  <p className="mt-0.5 inline-flex items-center gap-1 text-xs text-slate-500">
+                    <Building2 className="h-3 w-3" />
+                    {roleProfile?.clinic_name || 'Independent / Clinic not specified'}
+                  </p>
+                </div>
               </div>
-            </div>
+            )}
           </CardBody>
         </Card>
 
-        <div className="lg:col-span-5">
+        <div className="space-y-3 lg:col-span-5">
           <NotificationsCard
             notifications={notifications}
             loading={dataLoading}
+            error={notificationError}
+            onRetry={isConfigured ? loadDashboardData : undefined}
             onMarkAsRead={handleMarkAsRead}
             markingReadId={markingReadId}
             onRefresh={isConfigured ? loadDashboardData : undefined}
@@ -430,6 +750,33 @@ export function TherapistDashboard() {
             subtitle="Credential updates and care alerts"
             emptyMessage="No notifications yet"
           />
+          {notifications.length > 0 && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {unreadNotifCount > 0 && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleMarkAllRead}
+                  disabled={notifActionLoading}
+                >
+                  <CheckCheck className="h-3.5 w-3.5" />
+                  Mark All Read ({unreadNotifCount})
+                </Button>
+              )}
+              {readNotifCount > 0 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleClearReadNotifications}
+                  disabled={notifActionLoading}
+                  className="text-slate-600 hover:text-rose-700"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear Read ({readNotifCount})
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -508,6 +855,7 @@ export function TherapistDashboard() {
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Filter assigned patients by name or rehab focus..."
+                    aria-label="Filter assigned patients"
                     className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
                   />
                 </div>
@@ -569,9 +917,14 @@ export function TherapistDashboard() {
               <AppointmentsCard
                 appointments={appointments}
                 loading={dataLoading}
+                error={appointmentError}
+                onRetry={isConfigured ? loadDashboardData : undefined}
                 role={ROLES.THERAPIST}
                 onRefresh={isConfigured ? loadDashboardData : undefined}
                 onUpdateStatus={handleUpdateAppointmentStatus}
+                onReschedule={(appt) =>
+                  navigate(`${ROUTES.THERAPIST_SCHEDULE}?appointmentId=${appt.id}`)
+                }
                 updatingId={updatingAppointmentId}
                 title="Scheduled Appointments"
                 subtitle="Telehealth and in-clinic visits with assigned patients"
@@ -625,7 +978,7 @@ export function TherapistDashboard() {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-sm">
+                  <table className="w-full min-w-[640px] border-collapse text-left text-sm">
                     <thead>
                       <tr className="border-b border-slate-200 text-xs font-semibold uppercase tracking-wider text-slate-500">
                         <th className="py-3 pr-4">Patient</th>
@@ -659,7 +1012,7 @@ export function TherapistDashboard() {
                             {item.target_repetitions} reps • {item.target_duration} min
                           </td>
                           <td className="py-3 px-4 text-xs text-slate-600">
-                            {formatShortDate(item.scheduled_date)}
+                            {formatDate(item.scheduled_date, 'Date TBD')}
                           </td>
                           <td className="py-3 px-4">
                             <Badge tone={ASSIGNMENT_STATUS_TONES[item.status] || 'slate'}>
@@ -681,14 +1034,67 @@ export function TherapistDashboard() {
               )}
             </CardBody>
           </Card>
+          {/* Live Clinical Caseload & Adherence Insights */}
+          <Card>
+            <CardHeader
+              title="Clinical Caseload & Adherence Insights"
+              subtitle="Live adherence summary computed from your assigned patients, prescribed tasks, and visits"
+              action={
+                <Badge tone="teal">
+                  <Activity className="h-3 w-3" />
+                  Live Caseload Metrics
+                </Badge>
+              }
+            />
+            <CardBody className="space-y-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    Prescribed Task Completion
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-bold text-teal-700 tabular-nums">
+                    {dataLoading ? '...' : `${kpis.adherenceRate}%`}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {kpis.completedExercises} completed across non-cancelled assignments
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    Follow-Up Attention
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-bold text-amber-700 tabular-nums">
+                    {dataLoading ? '...' : kpis.missedAssignments}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Missed tasks requiring clinical check-in ({kpis.pendingReviews} total in
+                    review)
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                  <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                    Active Visit Mix
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-bold text-sky-700 tabular-nums">
+                    {dataLoading ? '...' : kpis.activeAppointmentsCount}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {kpis.telehealthCount} telehealth &bull; {kpis.inClinicCount} in-clinic
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-slate-500">
+                Patient-facing guided coaching in the exercise library provides safety red-flag
+                reminders only; all clinical evaluations, care-plan changes, and progression
+                decisions remain solely with the licensed occupational therapist.
+              </p>
+            </CardBody>
+          </Card>
         </>
       )}
-
-      <IntegrationBanner
-        mode="ai"
-        title="AI Clinical Progress Insights — Pending Integration"
-        description="Automated caseload adherence pattern summaries, SOAP documentation drafting support, and risk-flagging helpers will appear here once the clinical AI service is integrated. No automated diagnostic or scoring outputs are active."
-      />
     </div>
   )
 }

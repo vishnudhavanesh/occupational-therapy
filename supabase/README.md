@@ -205,3 +205,51 @@ where p.email = lower(trim('<PATIENT_EMAIL>'))
 on conflict (patient_id, therapist_id) do update
 set status = 'active';
 ```
+
+---
+
+# RehabCare Phase 3.1 Security Hardening (`003_phase3_security_hardening.sql`)
+
+> **Prerequisite**: Run [001_phase2_schema_and_rls.sql](./migrations/001_phase2_schema_and_rls.sql) and [002_phase3_schema_and_rls.sql](./migrations/002_phase3_schema_and_rls.sql) first before applying Phase 3.1.
+
+## 6. Apply & Verify Phase 3.1 Security Hardening
+
+1. Open your **Supabase Dashboard** → **SQL Editor** → **New query**.
+2. Open [003_phase3_security_hardening.sql](./migrations/003_phase3_security_hardening.sql), paste its entire contents, and click **Run**.
+
+### What Phase 3.1 hardens
+
+- **Read vs. Write Relationship Helpers**: Separates historical `SELECT` access (`therapist_has_patient_access`, `patient_has_therapist_access`, permitting `active` links and `scheduled`/`rescheduled`/`completed` appointments while blocking `cancelled`) from clinical write access (`therapist_has_patient_write_access`, `patient_has_therapist_write_access`, requiring `active` links or `scheduled`/`rescheduled` appointments).
+- **Appointment Guards**: Enforces `role = 'patient'` and initial `status = 'scheduled'` on patient bookings; locks `id`, `patient_id`, `therapist_id`, and `created_at` on updates; prevents patients from marking appointments `completed` while allowing patients to cancel active appointments cleanly.
+- **Progress, Session & Profile Immutability**: Restricts direct `patient_progress` writes to admins (`is_admin()`), enforces `exercise_sessions` assignment/exercise matching and repetition/duration bounds (`0..10000` reps, `0..1440` min), blocks direct non-admin `profiles.email` edits while syncing `auth.users.email` updates, and locks immutable fields on `notifications`, `therapist_profiles`, and `exercises` via `BEFORE UPDATE` triggers.
+- **Safe RPCs**: Adds `public.get_verified_therapists()` (public verified therapist directory without sensitive fields) and `public.admin_set_user_role(target_user_id uuid, next_role text)` (admin-only role management with self-demotion protection).
+
+### 6.1 Verify Phase 3.1 Functions, Triggers, and Policies
+
+Run the dedicated read-only verification script [verify_phase3_hardening.sql](./verify_phase3_hardening.sql) in the **Supabase SQL Editor** (or use the quick check below) to confirm all 11 tables, RLS flags, 50 policies, zero `USING (true)`/`WITH CHECK (true)` policies, 15 triggers, and `SECURITY DEFINER` RPCs/grants:
+
+```sql
+select routine_name, security_type
+from information_schema.routines
+where routine_schema = 'public'
+  and routine_name in (
+    'therapist_has_patient_write_access',
+    'patient_has_therapist_write_access',
+    'get_verified_therapists',
+    'admin_set_user_role'
+  )
+order by routine_name;
+
+select tgname, tgrelid::regclass as table_name
+from pg_trigger
+where not tgisinternal
+  and tgname in (
+    'trg_guard_appointments_update',
+    'trg_guard_exercise_sessions_assignment_match',
+    'trg_guard_notifications_update',
+    'trg_guard_therapist_profiles_update',
+    'trg_guard_exercises_update',
+    'on_auth_user_email_updated'
+  )
+order by table_name, tgname;
+```

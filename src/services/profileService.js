@@ -11,6 +11,7 @@ const APPOINTMENT_COLUMNS =
 const NOTIFICATION_COLUMNS = 'id, user_id, title, message, is_read, created_at'
 
 const VALID_VERIFICATION_STATUSES = new Set(Object.values(VERIFICATION_STATUS))
+const VALID_ROLES = new Set(Object.values(ROLES))
 
 function pickAllowedPatientUpdates(updates = {}) {
   const payload = {}
@@ -58,16 +59,21 @@ export const profileService = {
   },
 
   async updateMyProfile(userId, updates = {}) {
+    if (!userId) throw new Error('User ID is required.')
     const client = requireSupabase()
     const payload = {}
 
     const fullName = updates.full_name ?? updates.fullName
     if (fullName !== undefined) {
-      payload.full_name = fullName.trim()
+      const trimmedName = String(fullName ?? '').trim()
+      if (!trimmedName) {
+        throw new Error('Full name cannot be empty.')
+      }
+      payload.full_name = trimmedName
     }
 
     if (updates.phone !== undefined) {
-      payload.phone = updates.phone?.trim() || null
+      payload.phone = updates.phone ? String(updates.phone).trim() || null : null
     }
 
     if (Object.keys(payload).length === 0) {
@@ -138,6 +144,79 @@ export const profileService = {
       .maybeSingle()
 
     if (error) throw error
+    return data
+  },
+
+  async updateMyTherapistProfile(userId, updates = {}) {
+    if (!userId) throw new Error('User ID is required.')
+    const client = requireSupabase()
+
+    const payload = {}
+    if (updates.qualification !== undefined) {
+      const qualification = String(updates.qualification ?? '').trim()
+      if (!qualification) {
+        throw new Error('Clinical qualification is required.')
+      }
+      payload.qualification = qualification
+    }
+
+    if (updates.specialization !== undefined) {
+      const specialization = String(updates.specialization ?? '').trim()
+      if (!specialization) {
+        throw new Error('Clinical specialization is required.')
+      }
+      payload.specialization = specialization
+    }
+
+    const rawExp = updates.experience_years ?? updates.experienceYears
+    if (rawExp !== undefined) {
+      const expStr = String(rawExp ?? '').trim()
+      if (!/^\d+$/.test(expStr)) {
+        throw new Error('Experience years must be a whole number between 0 and 70.')
+      }
+      const years = Number(expStr)
+      if (!Number.isInteger(years) || years < 0 || years > 70) {
+        throw new Error('Experience years must be between 0 and 70.')
+      }
+      payload.experience_years = years
+    }
+
+    const licenseNumber = updates.license_number ?? updates.licenseNumber
+    if (licenseNumber !== undefined) {
+      const trimmedLicense = String(licenseNumber ?? '').trim()
+      if (!trimmedLicense) {
+        throw new Error('License number is required.')
+      }
+      payload.license_number = trimmedLicense
+    }
+
+    const licensingState = updates.licensing_state ?? updates.licensingState
+    if (licensingState !== undefined) {
+      payload.licensing_state = String(licensingState ?? '').trim()
+    }
+
+    const clinicName = updates.clinic_name ?? updates.clinicName
+    if (clinicName !== undefined) {
+      payload.clinic_name = String(clinicName ?? '').trim()
+    }
+
+    if (Object.keys(payload).length === 0) {
+      return this.getMyTherapistProfile(userId)
+    }
+
+    payload.updated_at = new Date().toISOString()
+
+    const { data, error } = await client
+      .from('therapist_profiles')
+      .update(payload)
+      .eq('user_id', userId)
+      .select(THERAPIST_PROFILE_COLUMNS)
+      .maybeSingle()
+
+    if (error) throw error
+    if (!data) {
+      throw new Error('Therapist profile record not found.')
+    }
     return data
   },
 
@@ -215,6 +294,7 @@ export const profileService = {
   },
 
   async markNotificationAsRead(notificationId) {
+    if (!notificationId) throw new Error('Notification ID is required.')
     const client = requireSupabase()
     const { data, error } = await client
       .from('notifications')
@@ -225,6 +305,47 @@ export const profileService = {
 
     if (error) throw error
     return data
+  },
+
+  async markAllNotificationsAsRead(userId) {
+    if (!userId) throw new Error('User ID is required.')
+    const client = requireSupabase()
+    const { data, error } = await client
+      .from('notifications')
+      .update({ is_read: true })
+      .eq('user_id', userId)
+      .eq('is_read', false)
+      .select(NOTIFICATION_COLUMNS)
+
+    if (error) throw error
+    return data ?? []
+  },
+
+  async deleteNotification(notificationId, userId = null) {
+    if (!notificationId) throw new Error('Notification ID is required.')
+    const client = requireSupabase()
+    let query = client.from('notifications').delete().eq('id', notificationId)
+    if (userId) {
+      query = query.eq('user_id', userId)
+    }
+    const { data, error } = await query.select('id').maybeSingle()
+
+    if (error) throw error
+    return data ?? { id: notificationId }
+  },
+
+  async deleteReadNotifications(userId) {
+    if (!userId) throw new Error('User ID is required.')
+    const client = requireSupabase()
+    const { data, error } = await client
+      .from('notifications')
+      .delete()
+      .eq('user_id', userId)
+      .eq('is_read', true)
+      .select('id')
+
+    if (error) throw error
+    return data ?? []
   },
 
   async getAdminOverviewData() {
@@ -252,7 +373,11 @@ export const profileService = {
     const appointmentCount = appointmentsRes.count ?? appointments.length
 
     const profileById = new Map(profiles.map((profile) => [profile.id, profile]))
-    const therapists = therapistProfiles.map((therapist) => {
+    const activeTherapistProfiles = therapistProfiles.filter((therapist) => {
+      const baseProfile = profileById.get(therapist.user_id)
+      return !baseProfile || baseProfile.role === ROLES.THERAPIST
+    })
+    const therapists = activeTherapistProfiles.map((therapist) => {
       const baseProfile = profileById.get(therapist.user_id) ?? null
       return {
         ...therapist,
@@ -265,7 +390,7 @@ export const profileService = {
 
     return {
       profiles,
-      therapistProfiles,
+      therapistProfiles: activeTherapistProfiles,
       therapists,
       appointments,
       appointmentCount,
@@ -274,21 +399,65 @@ export const profileService = {
         patients: profiles.filter((item) => item.role === ROLES.PATIENT).length,
         therapists: profiles.filter((item) => item.role === ROLES.THERAPIST).length,
         admins: profiles.filter((item) => item.role === ROLES.ADMIN).length,
-        pendingVerifications: therapistProfiles.filter(
+        pendingVerifications: activeTherapistProfiles.filter(
           (item) => item.verification_status === VERIFICATION_STATUS.PENDING
         ).length,
-        verifiedTherapists: therapistProfiles.filter(
+        verifiedTherapists: activeTherapistProfiles.filter(
           (item) => item.verification_status === VERIFICATION_STATUS.VERIFIED
         ).length,
-        needsInfoTherapists: therapistProfiles.filter(
+        needsInfoTherapists: activeTherapistProfiles.filter(
           (item) => item.verification_status === VERIFICATION_STATUS.NEEDS_INFO
         ).length,
-        rejectedTherapists: therapistProfiles.filter(
+        rejectedTherapists: activeTherapistProfiles.filter(
           (item) => item.verification_status === VERIFICATION_STATUS.REJECTED
         ).length,
         appointments: appointmentCount,
       },
     }
+  },
+
+  async setUserRole({ targetUserId, nextRole, currentUserId } = {}) {
+    if (!targetUserId) {
+      throw new Error('Target user ID is required.')
+    }
+
+    const normalizedRole = typeof nextRole === 'string' ? nextRole.trim().toLowerCase() : ''
+    if (!VALID_ROLES.has(normalizedRole)) {
+      throw new Error(`Invalid user role: ${nextRole}`)
+    }
+
+    const client = requireSupabase()
+    let actingUserId = currentUserId || null
+    if (!actingUserId) {
+      const { data: authData } = await client.auth.getUser()
+      actingUserId = authData?.user?.id ?? null
+    }
+
+    if (actingUserId && targetUserId === actingUserId && normalizedRole !== ROLES.ADMIN) {
+      throw new Error('Administrators cannot demote their own account.')
+    }
+
+    const { data, error } = await client.rpc('admin_set_user_role', {
+      target_user_id: targetUserId,
+      next_role: normalizedRole,
+    })
+
+    if (!error) {
+      return data ?? { id: targetUserId, role: normalizedRole }
+    }
+
+    const isMissingRpc =
+      error.code === 'PGRST202' ||
+      error.code === '42883' ||
+      /admin_set_user_role/i.test(error.message || '')
+
+    if (isMissingRpc) {
+      throw new Error(
+        'Role management requires the admin_set_user_role RPC from migration 003_phase3_security_hardening.sql.'
+      )
+    }
+
+    throw new Error(error.message || 'Unable to update user role.')
   },
 
   async updateTherapistVerification({ therapistUserId, status }) {
@@ -327,13 +496,17 @@ export const profileService = {
       })
       .eq('user_id', therapistUserId)
       .select(THERAPIST_PROFILE_COLUMNS)
-      .single()
+      .maybeSingle()
 
     if (updateError) {
       throw new Error(
         updateError.message ||
           'Therapist verification RPC failed and direct update was rejected.'
       )
+    }
+
+    if (!updated) {
+      throw new Error('Therapist profile not found for the selected user.')
     }
 
     return updated

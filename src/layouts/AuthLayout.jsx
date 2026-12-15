@@ -27,6 +27,13 @@ const TRUST_POINTS = [
 export function AuthLayout() {
   return (
     <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-xl focus:bg-slate-900 focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg focus:outline-none"
+      >
+        Skip to main content
+      </a>
+
       {/* Left Clinical Brand & Trust Panel */}
       <aside className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-sky-700 via-sky-600 to-teal-600 p-10 text-white lg:flex lg:w-[44%] xl:w-[42%] xl:p-12">
         <div
@@ -94,7 +101,11 @@ export function AuthLayout() {
       <div className="flex flex-1 flex-col">
         <header className="flex items-center justify-between border-b border-slate-200/80 bg-white px-4 py-3.5 sm:px-8 lg:border-b-0 lg:bg-transparent lg:pt-7">
           <div className="lg:hidden">
-            <Link to={ROUTES.HOME}>
+            <Link
+              to={ROUTES.HOME}
+              aria-label="RehabCare Home"
+              className="inline-block rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+            >
               <BrandLogo />
             </Link>
           </div>
@@ -108,7 +119,11 @@ export function AuthLayout() {
           </Link>
         </header>
 
-        <main className="flex flex-1 items-center justify-center px-4 py-8 sm:px-6 lg:px-10">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="flex flex-1 items-center justify-center px-4 py-8 focus:outline-none sm:px-6 lg:px-10"
+        >
           <div className="w-full max-w-lg rounded-2xl border border-slate-200/80 bg-white p-6 shadow-sm sm:p-8">
             <Outlet />
           </div>

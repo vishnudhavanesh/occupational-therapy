@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { ExerciseCard } from '../../components/rehab/ExerciseCard'
 import { ExerciseFormModal } from '../../components/rehab/ExerciseFormModal'
+import { AlertBanner } from '../../components/ui/AlertBanner'
 import { Badge } from '../../components/ui/Badge'
 import { Button } from '../../components/ui/Button'
 import { Card, CardBody, CardHeader } from '../../components/ui/Card'
@@ -31,10 +32,13 @@ import {
   ROUTES,
   VERIFICATION_STATUS,
 } from '../../lib/constants'
+import { formatDate } from '../../lib/formatters'
 import {
   createExercise,
+  deleteExercise,
   listExercises,
   toggleExercisePublished,
+  updateExercise,
 } from '../../services/exerciseService'
 import {
   cancelExerciseAssignment,
@@ -52,28 +56,24 @@ const ASSIGNMENT_STATUS_TONES = {
   Cancelled: 'slate',
 }
 
+function isValidDateString(value) {
+  if (!value || typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const [y, m, d] = value.split('-').map(Number)
+  const dt = new Date(y, m - 1, d)
+  return (
+    !Number.isNaN(dt.getTime()) &&
+    dt.getFullYear() === y &&
+    dt.getMonth() === m - 1 &&
+    dt.getDate() === d
+  )
+}
+
 function getTodayDateString() {
   const now = new Date()
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
-}
-
-function formatDate(dateString) {
-  if (!dateString) return 'TBD'
-  const dt = /^\d{4}-\d{2}-\d{2}$/.test(dateString)
-    ? (() => {
-        const [y, m, d] = dateString.split('-').map(Number)
-        return new Date(y, m - 1, d)
-      })()
-    : new Date(dateString)
-  if (Number.isNaN(dt.getTime())) return dateString
-  return new Intl.DateTimeFormat(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  }).format(dt)
 }
 
 export function TherapistAssignmentsPage() {
@@ -94,10 +94,15 @@ export function TherapistAssignmentsPage() {
   const [selectedCategory, setSelectedCategory] = useState('All')
   const [selectedDifficulty, setSelectedDifficulty] = useState('All')
 
-  // Create Exercise modal
+  // Create / Edit / Delete Exercise modal & feedback
   const [modalOpen, setModalOpen] = useState(false)
+  const [editingExercise, setEditingExercise] = useState(null)
   const [modalError, setModalError] = useState('')
   const [publishingExerciseId, setPublishingExerciseId] = useState(null)
+  const [deletingExerciseId, setDeletingExerciseId] = useState(null)
+  const [confirmDeleteExercise, setConfirmDeleteExercise] = useState(null)
+  const [libraryActionError, setLibraryActionError] = useState('')
+  const [libraryActionSuccess, setLibraryActionSuccess] = useState('')
 
   // Assign Exercise form
   const [assignForm, setAssignForm] = useState({
@@ -250,22 +255,54 @@ export function TherapistAssignmentsPage() {
     assignPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
-  async function handleCreateExercise(payload) {
+  function openCreateExerciseModal() {
+    setEditingExercise(null)
     setModalError('')
+    setLibraryActionError('')
+    setLibraryActionSuccess('')
+    setModalOpen(true)
+  }
+
+  function openEditExerciseModal(exercise) {
+    if (!exercise || exercise.created_by !== user?.id) return
+    setEditingExercise(exercise)
+    setModalError('')
+    setLibraryActionError('')
+    setLibraryActionSuccess('')
+    setModalOpen(true)
+  }
+
+  async function handleSaveExercise(payload) {
+    setModalError('')
+    setLibraryActionError('')
+    setLibraryActionSuccess('')
     try {
-      const created = await createExercise(payload)
-      setModalOpen(false)
-      await loadWorkspaceData()
-      if (created?.is_published) {
-        setAssignForm((prev) => ({
-          ...prev,
-          exercise_id: created.id,
-          target_repetitions: String(created.repetitions ?? 10),
-          target_duration: String(created.duration_minutes ?? 10),
-        }))
+      if (editingExercise?.id) {
+        const updated = await updateExercise(editingExercise.id, payload)
+        setModalOpen(false)
+        setEditingExercise(null)
+        setLibraryActionSuccess(`Updated exercise "${updated?.title || payload.title}".`)
+        await loadWorkspaceData()
+      } else {
+        const created = await createExercise(payload)
+        setModalOpen(false)
+        setLibraryActionSuccess(
+          created?.is_published
+            ? `Created and published "${created.title}" to the Exercise Library.`
+            : `Saved "${created?.title || payload.title}" as an unpublished draft.`
+        )
+        await loadWorkspaceData()
+        if (created?.is_published) {
+          setAssignForm((prev) => ({
+            ...prev,
+            exercise_id: created.id,
+            target_repetitions: String(created.repetitions ?? 10),
+            target_duration: String(created.duration_minutes ?? 10),
+          }))
+        }
       }
     } catch (err) {
-      setModalError(err?.message || 'Unable to create exercise.')
+      setModalError(err?.message || 'Unable to save exercise.')
       throw err
     }
   }
@@ -273,14 +310,38 @@ export function TherapistAssignmentsPage() {
   async function handleTogglePublish(exercise) {
     if (!exercise?.id || publishingExerciseId) return
     setPublishingExerciseId(exercise.id)
-    setError('')
+    setLibraryActionError('')
+    setLibraryActionSuccess('')
     try {
-      await toggleExercisePublished(exercise.id, !exercise.is_published)
+      const nextPublished = !exercise.is_published
+      await toggleExercisePublished(exercise.id, nextPublished)
+      setLibraryActionSuccess(
+        `"${exercise.title}" is now ${nextPublished ? 'published' : 'saved as a draft'}.`
+      )
       await loadWorkspaceData()
     } catch (err) {
-      setError(err?.message || 'Unable to update exercise publication status.')
+      setLibraryActionError(err?.message || 'Unable to update exercise publication status.')
     } finally {
       setPublishingExerciseId(null)
+    }
+  }
+
+  async function handleConfirmDeleteExercise() {
+    if (!confirmDeleteExercise?.id || deletingExerciseId) return
+    const target = confirmDeleteExercise
+    setDeletingExerciseId(target.id)
+    setLibraryActionError('')
+    setLibraryActionSuccess('')
+    try {
+      await deleteExercise(target.id)
+      setConfirmDeleteExercise(null)
+      setLibraryActionSuccess(`Deleted "${target.title}" from the Exercise Library.`)
+      await loadWorkspaceData()
+    } catch (err) {
+      setConfirmDeleteExercise(null)
+      setLibraryActionError(err?.message || 'Unable to delete exercise.')
+    } finally {
+      setDeletingExerciseId(null)
     }
   }
 
@@ -288,16 +349,40 @@ export function TherapistAssignmentsPage() {
     event.preventDefault()
     if (!user?.id || assignSubmitting) return
 
-    setAssignSubmitting(true)
     setAssignError('')
     setAssignSuccess('')
+
+    if (!assignForm.patient_id) {
+      setAssignError('Please select an active assigned patient.')
+      return
+    }
+    if (!assignForm.exercise_id) {
+      setAssignError('Please select a published exercise.')
+      return
+    }
+    const reps = Number(assignForm.target_repetitions)
+    const duration = Number(assignForm.target_duration)
+    if (!Number.isFinite(reps) || reps <= 0 || reps > 500) {
+      setAssignError('Target repetitions must be between 1 and 500.')
+      return
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 180) {
+      setAssignError('Target duration must be between 1 and 180 minutes.')
+      return
+    }
+    if (!isValidDateString(assignForm.scheduled_date)) {
+      setAssignError('Please enter a valid scheduled date.')
+      return
+    }
+
+    setAssignSubmitting(true)
     try {
       await createExerciseAssignment({
         patient_id: assignForm.patient_id,
         therapist_id: user.id,
         exercise_id: assignForm.exercise_id,
-        target_repetitions: Number(assignForm.target_repetitions),
-        target_duration: Number(assignForm.target_duration),
+        target_repetitions: Math.round(reps),
+        target_duration: Math.round(duration),
         scheduled_date: assignForm.scheduled_date,
         instructions: assignForm.instructions,
       })
@@ -325,12 +410,28 @@ export function TherapistAssignmentsPage() {
 
   async function handleSaveAssignmentEdit(assignmentId) {
     if (!assignmentId || updatingAssignmentId) return
+
+    const reps = Number(editForm.target_repetitions)
+    const duration = Number(editForm.target_duration)
+    if (!Number.isFinite(reps) || reps <= 0 || reps > 500) {
+      setTableError('Target repetitions must be between 1 and 500.')
+      return
+    }
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 180) {
+      setTableError('Target duration must be between 1 and 180 minutes.')
+      return
+    }
+    if (!isValidDateString(editForm.scheduled_date)) {
+      setTableError('Please enter a valid scheduled date.')
+      return
+    }
+
     setUpdatingAssignmentId(assignmentId)
     setTableError('')
     try {
       await updateExerciseAssignment(assignmentId, {
-        target_repetitions: Number(editForm.target_repetitions),
-        target_duration: Number(editForm.target_duration),
+        target_repetitions: Math.round(reps),
+        target_duration: Math.round(duration),
         scheduled_date: editForm.scheduled_date,
         status: editForm.status,
         instructions: editForm.instructions,
@@ -401,10 +502,7 @@ export function TherapistAssignmentsPage() {
               variant="teal"
               size="md"
               disabled={!isConfigured}
-              onClick={() => {
-                setModalError('')
-                setModalOpen(true)
-              }}
+              onClick={openCreateExerciseModal}
             >
               <Plus className="h-4 w-4" />
               Create &amp; Publish Exercise
@@ -431,18 +529,7 @@ export function TherapistAssignmentsPage() {
       )}
 
       {error && (
-        <div
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900"
-        >
-          <div className="flex items-center gap-2.5">
-            <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
-            <span>{error}</span>
-          </div>
-          <Button variant="secondary" size="sm" onClick={loadWorkspaceData}>
-            Retry
-          </Button>
-        </div>
+        <AlertBanner variant="error" message={error} onRetry={loadWorkspaceData} />
       )}
 
       {/* Assign Exercise Form Panel */}
@@ -603,6 +690,62 @@ export function TherapistAssignmentsPage() {
           }
         />
         <CardBody className="space-y-5">
+          {libraryActionError && (
+            <AlertBanner
+              variant="error"
+              compact
+              message={libraryActionError}
+              onDismiss={() => setLibraryActionError('')}
+            />
+          )}
+          {libraryActionSuccess && (
+            <AlertBanner
+              variant="success"
+              compact
+              message={libraryActionSuccess}
+              onDismiss={() => setLibraryActionSuccess('')}
+            />
+          )}
+          {confirmDeleteExercise && (
+            <div
+              role="alertdialog"
+              aria-labelledby="confirm-delete-exercise-title"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-950"
+            >
+              <div className="space-y-0.5">
+                <p id="confirm-delete-exercise-title" className="font-semibold">
+                  Delete &ldquo;{confirmDeleteExercise.title}&rdquo;?
+                </p>
+                <p className="text-rose-800">
+                  Only unreferenced exercises can be deleted. If patients have assignments or
+                  logged sessions for this exercise, unpublish it instead.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={Boolean(deletingExerciseId)}
+                  onClick={() => setConfirmDeleteExercise(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="bg-rose-600 hover:bg-rose-700 focus-visible:ring-rose-500"
+                  disabled={Boolean(deletingExerciseId)}
+                  onClick={handleConfirmDeleteExercise}
+                >
+                  {deletingExerciseId ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  {deletingExerciseId ? 'Deleting...' : 'Confirm Delete'}
+                </Button>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div className="relative w-full md:max-w-md">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -611,6 +754,7 @@ export function TherapistAssignmentsPage() {
                 value={librarySearch}
                 onChange={(e) => setLibrarySearch(e.target.value)}
                 placeholder="Search exercise title, description, or category..."
+                aria-label="Search exercise library"
                 className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
             </div>
@@ -680,6 +824,19 @@ export function TherapistAssignmentsPage() {
                     exercise.created_by === user?.id ? handleTogglePublish : undefined
                   }
                   publishLoading={publishingExerciseId === exercise.id}
+                  onEdit={
+                    exercise.created_by === user?.id ? openEditExerciseModal : undefined
+                  }
+                  onDelete={
+                    exercise.created_by === user?.id
+                      ? (ex) => {
+                          setLibraryActionError('')
+                          setLibraryActionSuccess('')
+                          setConfirmDeleteExercise(ex)
+                        }
+                      : undefined
+                  }
+                  deleteLoading={deletingExerciseId === exercise.id}
                 />
               ))}
             </div>
@@ -709,6 +866,7 @@ export function TherapistAssignmentsPage() {
                 value={assignmentSearch}
                 onChange={(e) => setAssignmentSearch(e.target.value)}
                 placeholder="Search by patient or exercise..."
+                aria-label="Search exercise assignments"
                 className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 pr-3 pl-9 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20"
               />
             </div>
@@ -931,8 +1089,12 @@ export function TherapistAssignmentsPage() {
 
       <ExerciseFormModal
         isOpen={modalOpen}
-        onClose={() => setModalOpen(false)}
-        onSubmit={handleCreateExercise}
+        onClose={() => {
+          setModalOpen(false)
+          setEditingExercise(null)
+        }}
+        onSubmit={handleSaveExercise}
+        initialValues={editingExercise}
         error={modalError}
       />
     </div>
