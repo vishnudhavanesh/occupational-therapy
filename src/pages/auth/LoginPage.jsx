@@ -145,8 +145,8 @@ export function LoginPage() {
       })
 
       const userId = data?.user?.id
-      if (!userId) {
-        throw new Error('Authentication succeeded, but user session details were missing.')
+      if (!data?.session || !userId) {
+        throw new Error('Authentication succeeded, but an active user session was not established.')
       }
 
       let authoritativeProfile = await profileService.getMyProfile(userId)

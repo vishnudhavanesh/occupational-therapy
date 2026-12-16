@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
@@ -126,6 +126,7 @@ export function PatientSessionsPage() {
   const [updatingApptId, setUpdatingApptId] = useState(null)
   const [apptActionError, setApptActionError] = useState('')
   const [apptActionSuccess, setApptActionSuccess] = useState('')
+  const handledRescheduleParamRef = useRef('')
 
   const loadSessionsData = useCallback(async () => {
     if (!isConfigured || !user?.id) {
@@ -187,12 +188,19 @@ export function PatientSessionsPage() {
   }, [loadSessionsData])
 
   useEffect(() => {
-    if (!preselectedRescheduleId || !appointments.length) return
+    if (!preselectedRescheduleId) {
+      handledRescheduleParamRef.current = ''
+      return
+    }
+    if (!appointments.length) return
+    if (handledRescheduleParamRef.current === preselectedRescheduleId) return
+
     const target = appointments.find(
       (a) =>
         a.id === preselectedRescheduleId &&
         (a.status === 'scheduled' || a.status === 'rescheduled')
     )
+    handledRescheduleParamRef.current = preselectedRescheduleId
     if (target) {
       setRescheduleId(target.id)
       setRescheduleForm({

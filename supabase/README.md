@@ -253,3 +253,38 @@ where not tgisinternal
   )
 order by table_name, tgname;
 ```
+
+---
+
+# RehabCare Table Privileges Fix (`004_table_grants_for_authenticated.sql`)
+
+> **Prerequisite**: Run `001`, `002`, and `003` first.
+
+## 7. Apply & Verify Table Grants for `authenticated`
+
+If authenticated logins fail with `permission denied for table profiles` (SQLSTATE `42501`), apply [004_table_grants_for_authenticated.sql](./migrations/004_table_grants_for_authenticated.sql) in the **Supabase SQL Editor**. It grants the minimum required table privileges (`SELECT`/`INSERT`/`UPDATE`/`DELETE` matching each table's RLS policies) to `authenticated` while explicitly keeping `anon` and `public` revoked and leaving RLS fully enabled on all 11 tables.
+
+Verify table privileges after applying `004`:
+
+```sql
+with expected_tables(tablename) as (
+  values
+    ('profiles'), ('patient_profiles'), ('therapist_profiles'),
+    ('appointments'), ('notifications'), ('exercises'),
+    ('exercise_bookmarks'), ('patient_therapists'), ('exercise_assignments'),
+    ('exercise_sessions'), ('patient_progress')
+)
+select
+  et.tablename,
+  has_table_privilege('anon', 'public.' || et.tablename, 'SELECT') as anon_select,
+  has_table_privilege('authenticated', 'public.' || et.tablename, 'SELECT') as auth_select,
+  has_table_privilege('authenticated', 'public.' || et.tablename, 'UPDATE') as auth_update,
+  case
+    when not has_table_privilege('anon', 'public.' || et.tablename, 'SELECT')
+      and has_table_privilege('authenticated', 'public.' || et.tablename, 'SELECT')
+    then 'PASS'
+    else 'FAIL'
+  end as status
+from expected_tables et
+order by et.tablename;
+```
